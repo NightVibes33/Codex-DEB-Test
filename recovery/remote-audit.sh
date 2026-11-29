@@ -1,49 +1,92 @@
 export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-# Audit pass 2. Read-only except: downloads candidate .debs (no install) into a private folder.
+# Pass 3: backup, Cephei + TrollStore Helper, official TrollStore reinstall, isolated CircleApps15 test with auto-rollback.
 set +e
 sec() { echo; echo "######## $* ########"; }
 JB=/var/jb
-sec APT CONFIG
-ls -la $JB/etc/apt/apt.conf.d/ $JB/etc/apt/auth.conf.d/ 2>/dev/null
-for f in $JB/etc/apt/apt.conf.d/*; do echo "--- $f"; cat "$f"; done
-sec BIGBOSS RELEASE
-cat $JB/var/lib/apt/lists/apt.thebigboss.org_repofiles_cydia_dists_stable_Release
-sec REPO STANZAS
-for spec in "apt.thebigboss.org_repofiles_cydia_dists_stable_main_binary-iphoneos-arm64_Packages:preferenceloader com.opa334.altlist com.opa334.choicy com.tigisoftware.filza com.opa334.libsandy com.cydiageek.downloadpercent com.tigisoftware.appdatamanager" "havoc.app_._Packages:com.sugiuta.circleapps15 com.opa334.trollstorehelper com.opa334.cranelite com.spark.libsparkapplist com.hoangdus.speedster com.nahtedetihw.airpodscompanion me.tomt000.stageduo" "repo.chariz.com_._Packages:ws.hbang.common com.spark.snowboard"; do
-  file=$JB/var/lib/apt/lists/${spec%%:*}
-  for p in ${spec#*:}; do
-    echo "== $p ($file)"
-    awk -v P="$p" 'BEGIN{RS="";FS="\n"} { for(i=1;i<=NF;i++) if($i=="Package: " P){ for(j=1;j<=NF;j++) if($j ~ /^(Package|Version|Architecture|Maintainer|Author|Depends|Filename|SHA256|Tag|Depiction|Section|Size|Conflicts|Pre-Depends):/) print $j; print "--"; } }' "$file" | head -40
-  done
-done
-sec DOWNLOAD TEST
-D=/var/mobile/Media/recovery-downloads; mkdir -p $D; chown _apt $D 2>/dev/null; cd $D
-for p in ws.hbang.common com.opa334.trollstorehelper com.spark.snowboard com.spark.libsparkapplist com.opa334.cranelite com.hoangdus.speedster com.nahtedetihw.airpodscompanion me.tomt000.stageduo com.cydiageek.downloadpercent com.opa334.libsandy com.tigisoftware.filza com.tigisoftware.appdatamanager com.sugiuta.circleapps15; do
-  echo "== $p"; apt-get download -o Acquire::Retries=0 "$p" 2>&1 | tail -2
-done
-ls -la $D; for f in $D/*.deb; do sha256sum "$f"; done
-sec TROLLSTORE DETAIL
-A=$(ls -d /var/containers/Bundle/Application/*/TrollStore.app | head -1)
-for p in "$A/Info.plist" /var/mobile/Media/TrollStore-Info-before-url-rollback.plist; do echo "--- $p"; sha256sum "$p"; plutil -p "$p" 2>/dev/null || cat "$p"; done
-echo "=== B64 TrollStore binary"; gzip -c "$A/TrollStore" | base64 | tr -d '\n'; echo
-echo "=== B64 current Info.plist"; base64 < "$A/Info.plist" | tr -d '\n'; echo
-echo "=== B64 backup Info.plist"; base64 < /var/mobile/Media/TrollStore-Info-before-url-rollback.plist | tr -d '\n'; echo
-ls -la /var/mobile/Media/ | grep -i -E 'troll|claude|info'
-sec NEWTERM AND SHELL
-grep -E '^(mobile|root):' $JB/etc/passwd /etc/passwd 2>/dev/null
-ls -la /var/mobile/ | grep -E '^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\.'
-for f in /var/mobile/.zshrc /var/mobile/.zprofile /var/mobile/.bashrc /var/mobile/.bash_profile /var/mobile/.profile $JB/etc/zshrc $JB/etc/zprofile $JB/etc/profile; do [ -f "$f" ] && { echo "--- $f"; cat "$f" | head -40; }; done
-plutil -p $JB/Applications/NewTerm.app/Info.plist 2>/dev/null | head -80
-sec CLAUDE CODE DETAIL
-plutil -p $JB/Applications/ClaudeCode.app/Info.plist
-cat $JB/Applications/ClaudeCode.app/launcher.m; echo; cat $JB/Applications/ClaudeCode.app/launcher.c; echo
-cat $JB/Applications/ClaudeCode.app/entitlements.xml
-ls -la /var/mobile/Media/ClaudeCode-launcher-original*; file /var/mobile/Media/ClaudeCode-launcher-original* 2>/dev/null
-strings $JB/Applications/ClaudeCode.app/ClaudeCode 2>/dev/null | grep -i -E 'newterm|pasteboard|claude|open|/var' | head -40
-cat $JB/usr/local/bin/claude; echo; cat $JB/usr/local/bin/claude-auth | head -60
+D=/var/mobile/Media/recovery-downloads
+B=/var/mobile/Media/tweak-recovery-before-restore
+CR=/var/mobile/Library/Logs/CrashReporter
+mkdir -p "$B"
+
+safe_install() { # args: label, debs/packages...
+  label=$1; shift
+  apt-get -s --no-remove -o APT::Get::AllowUnauthenticated=false install "$@" > "$B/plan-$label.txt" 2>&1; rc=$?
+  cat "$B/plan-$label.txt" | grep -E '^(Inst|Remv|Conf|E:)'
+  if [ $rc -ne 0 ]; then echo "SIMULATION FAILED for $label"; tail -5 "$B/plan-$label.txt"; return 1; fi
+  if grep -Eq '^Remv |^Inst (openssh[^ ]*|ellekit|dpkg|apt[^ ]*|libc6|firmware|procursus[^ ]*|sudo|zsh|bash)( |:)|^Inst [^ ]+ \[' "$B/plan-$label.txt"; then echo "UNSAFE PLAN rejected for $label"; return 1; fi
+  DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove -o APT::Get::AllowUnauthenticated=false -o Acquire::Retries=1 install "$@" </dev/null > "$B/install-$label.txt" 2>&1; rc=$?
+  tail -8 "$B/install-$label.txt"
+  return $rc
+}
+sb_pid() { ps -axo pid,comm | awk '$2 ~ /SpringBoard$/ {print $1}' | head -1; }
+
+sec BACKUP
+SNAP=$B/snapshot-$(date +%Y%m%d-%H%M%S); mkdir -p "$SNAP"
+dpkg-query -W -f='${Package}\t${Version}\t${Status}\n' > "$SNAP/packages.tsv"
+tar -C / -cf "$SNAP/state.tar" var/jb/Library/dpkg var/jb/var/lib/dpkg var/jb/etc/apt var/mobile/Library/Preferences 2>/dev/null
+TSA=$(ls -d /var/containers/Bundle/Application/*/TrollStore.app | head -1)
+cp -p "$TSA/Info.plist" "$SNAP/TrollStore-Info-current.plist"
+ls -la "$SNAP"
+
+sec CEPHEI AND TROLLSTORE HELPER
+apt-get update -o Acquire::Retries=1 >/dev/null 2>&1
+safe_install cephei ws.hbang.common
+safe_install trollhelper com.opa334.trollstorehelper
+dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' ws.hbang.common com.opa334.trollstorehelper
+dpkg -L com.opa334.trollstorehelper | grep -v '\.png$' | head -30
+
+sec TROLLSTORE REINSTALL
+echo "tag=$TS_TAG"
+TAR=/var/mobile/Media/TrollStore-official-$TS_TAG.tar
+ls -la "$TAR"; sha256sum "$TAR"
+H=$(dpkg -L com.opa334.trollstorehelper | grep '/trollstorehelper$' | head -1)
+[ -z "$H" ] && H="$TSA/trollstorehelper"
+echo "helper=$H"; ls -la "$H"
+TS_APPS_BEFORE=$(ls /var/containers/Bundle/Application/*/ | grep -c '\.app$')
+if [ -s "$TAR" ] && [ -n "$TS_TAG" ]; then
+  "$H" install-trollstore "$TAR" 2>&1 | tail -20; echo "helper rc=$?"
+fi
+TSA=$(ls -d /var/containers/Bundle/Application/*/TrollStore.app | head -1)
+echo "TrollStore now at $TSA"; ls -la "$TSA" | grep -E 'Info.plist|TrollStore$|trollstorehelper|PersistenceHelper'
+sha256sum "$TSA/Info.plist"
+plutil -key CFBundleShortVersionString "$TSA/Info.plist" 2>/dev/null; plutil -key CFBundleVersion "$TSA/Info.plist" 2>/dev/null
+echo "apps before=$TS_APPS_BEFORE after=$(ls /var/containers/Bundle/Application/*/ | grep -c '\.app$')"
+uicache -p "$TSA" 2>&1 | tail -2
+sleep 2
+su mobile -c "uiopen --bundleid com.opa334.TrollStore" 2>&1 || uiopen --bundleid com.opa334.TrollStore 2>&1
+sleep 8
+echo "TrollStore processes:"; ps -axo pid,etime,command | grep -i 'TrollStore.app/TrollStore' | grep -v grep
+ls -t $CR | head -5
+
+sec CIRCLEAPPS15 ISOLATED TEST
+CA=$D/com.sugiuta.circleapps15_1.0.2_iphoneos-arm64.deb
+sha256sum "$CA" /var/mobile/Media/Erika/SavedPackages/com.sugiuta.circleapps15_v1.0.2_iphoneos-arm64.deb
+cmp "$CA" /var/mobile/Media/Erika/SavedPackages/com.sugiuta.circleapps15_v1.0.2_iphoneos-arm64.deb && echo "saved DEB identical to verified Havoc download"
+touch /tmp/ca-mark
+if safe_install circleapps "$CA"; then
+  ls -la $JB/usr/lib/TweakInject/ | grep -i circle
+  cat $JB/usr/lib/TweakInject/CircleAppsiPhone.plist; echo
+  P0=$(sb_pid); echo "SpringBoard pid before respring: $P0"
+  sbreload 2>&1 | tail -2 || killall -9 SpringBoard
+  sleep 25; P1=$(sb_pid); echo "pid +25s: $P1"
+  sleep 50; P2=$(sb_pid); echo "pid +75s: $P2"
+  NEW=$(find $CR -maxdepth 2 -newer /tmp/ca-mark -name 'SpringBoard*' 2>/dev/null)
+  echo "new SpringBoard reports: $NEW"
+  if [ -z "$P2" ] || [ "$P1" != "$P2" ] || [ -n "$NEW" ]; then
+    echo "SPRINGBOARD UNSTABLE -> disabling CircleApps (files kept, plist renamed)"
+    for f in $JB/usr/lib/TweakInject/CircleApps*.plist; do mv "$f" "$f.disabled"; done
+    for f in $NEW; do echo "=== $f"; head -c 4000 "$f"; echo; grep -n -i -E -A25 'Thread [0-9]+ Crashed|Last Exception Backtrace|"exception"|faultingThread' "$f" | head -120; grep -o -i -E '"name" *: *"[^"]*(circle|Tweak|ellekit|Cephei|MacDock|MacStatus|Cylinder|Choicy|CCSupport|Charging)[^"]*"' "$f" | sort -u; done
+    sbreload 2>&1 | tail -1; sleep 20; echo "pid after rollback: $(sb_pid)"
+  else
+    echo "SPRINGBOARD STABLE for 75s with CircleApps15 loaded"
+  fi
+fi
+ls -la /var/mobile/Library/Preferences/ | grep -i -E 'sugiuta|circleapps'
+ls -t $CR | head -8
+
 sec INJECTION CHECK
-ls $JB/usr/bin | grep -E '^(lsof|vmmap|frida|cycript)$'
-SB=$(pgrep -x SpringBoard); echo "SpringBoard pid $SB"; ps -o pid,lstart,command -p $SB
-command -v lsof >/dev/null && lsof -p $SB 2>/dev/null | grep -E 'TweakInject|ellekit|libhooker|substrate' | awk '{print $NF}' | sort -u
-ls -la $JB/usr/lib/ellekit* $JB/usr/lib/libellekit* $JB/usr/lib/libsubstrate* $JB/usr/lib/TweakLoader* $JB/basebin 2>/dev/null | head
+P=$(sb_pid); echo "SpringBoard pid $P"; ps -o pid,etime,command -p "$P"
+apt-get -s install lsof >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install lsof </dev/null >/dev/null 2>&1
+command -v lsof && lsof -p "$P" 2>/dev/null | awk '{print $NF}' | grep -E 'TweakInject|ellekit|libsubstrate|Cephei|PreferenceLoader' | sort -u
+
 sec END

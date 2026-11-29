@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: TAILSCALE_AUTHKEY-
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,8 +53,10 @@ jobs:
           -----END PUBLIC KEY-----
           KEY
           sed -i 's/^ *//' pub.pem
+          if [ -f recovery/runner-pre.sh ]; then source recovery/runner-pre.sh; fi
           {
             printf '%s\n' "$SSHPASS"
+            printf "TS_TAG=%s\n" "${TS_TAG:-}"
             cat recovery/remote-audit.sh
           } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s' > report.txt 2>&1 || echo "remote exit $?"
           wc -c report.txt
@@ -65,4 +67,5 @@ jobs:
           echo "=== KEY ==="; base64 -w0 k.enc; echo
           echo "=== DATA ==="; base64 -w0 report.enc; echo
           echo "=== END ==="
-# run-nonce: 1795934745
+
+# run-nonce: 1795934919
