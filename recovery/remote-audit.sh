@@ -8,6 +8,7 @@ cat > /tmp/scanphys.c << 'SRC'
 #include <stdint.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <string.h>
 #include <mach-o/loader.h>
 
 typedef int (*kbase_fn)(uint64_t *);
