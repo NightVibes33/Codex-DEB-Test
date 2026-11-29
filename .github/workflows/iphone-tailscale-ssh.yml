@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Verify iPhone SSH authentication
+      - name: Inspect jailbreak state (read only)
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,4 +38,45 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'id -un; sysctl -n hw.machine; echo iphone_ssh_authenticated=success'
+          {
+            printf '%s\n' "$SSHPASS"
+            cat <<'REMOTE'
+          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
+          echo '=== DEVICE ==='
+          id -un
+          /usr/sbin/sysctl -n hw.machine 2>/dev/null || sysctl -n hw.machine 2>/dev/null || true
+          /usr/bin/sw_vers 2>/dev/null || sw_vers 2>/dev/null || true
+          echo '=== BOOTSTRAP ==='
+          ls -ld /var/jb /var/jb/Applications /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries /var/jb/var/lib/dpkg/status /Library/MobileSubstrate/DynamicLibraries /var/lib/dpkg/status 2>/dev/null || true
+          for p in /private/preboot/*/jb-*/procursus /private/preboot/*/dopamine* /private/preboot/*/jb-*/; do
+            [ -d "$p" ] || continue
+            printf 'bootstrap_candidate: package_db=%s tweak_dir=%s\n' "$(test -f "$p/var/lib/dpkg/status" && echo yes || echo no)" "$(test -d "$p/usr/lib/TweakInject" && echo yes || echo no)"
+          done
+          echo '=== PACKAGES ==='
+          for db in /var/jb/var/lib/dpkg/status /var/lib/dpkg/status; do
+            [ -f "$db" ] || continue
+            echo "database=$db"
+            awk '/^Status: install ok installed$/{n++} END{print "installed_packages=" n+0}' "$db"
+            awk '/^Package: /{p=$2} /^Status: /{if(p ~ /ellekit|substrate|substitute|libhooker|sileo|zebra|dopamine|preferenceloader|tweaksettings|safe.mode|safemode|openssh|procursus|^apt$|^dpkg$/) print p ": " $0}' "$db"
+          done
+          echo '=== TWEAKS AND APPS ==='
+          for p in /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries /Library/MobileSubstrate/DynamicLibraries /var/jb/Applications /Applications; do
+            [ -d "$p" ] || continue
+            printf '%s dylibs=' "$p"
+            find "$p" -maxdepth 1 -name '*.dylib' 2>/dev/null | wc -l
+            printf '%s apps=' "$p"
+            find "$p" -maxdepth 1 -name '*.app' 2>/dev/null | wc -l
+          done
+          for p in /var/jb/Applications/Sileo.app /var/jb/Applications/Zebra.app /var/jb/usr/lib/libellekit.dylib /var/jb/usr/lib/libsubstrate.dylib /var/jb/usr/lib/ellekit /var/jb/Library/Frameworks/CydiaSubstrate.framework /var/jb/usr/lib/TweakInject; do
+            if [ -e "$p" ]; then echo "present $p"; else echo "missing $p"; fi
+          done
+          echo '=== ACTIVE SERVICES ==='
+          launchctl list 2>/dev/null | grep -Ei 'ellekit|substrate|substitute|libhooker|dopamine|jailbreak|safemode|safe.mode|sileo|zebra|ssh' | head -n 45 || true
+          ps ax -o pid,comm 2>/dev/null | grep -Ei 'SpringBoard|backboardd|ellekit|jailbreak|dopamine|safemode|sshd|launchd' | head -n 30 || true
+          echo '=== BOOT FLAGS ==='
+          for p in /var/jb/.safe_mode /var/jb/.safemode /var/jb/.disable_tweaks /var/jb/.disable_tweak_injection /var/jb/.installed_dopamine /var/jb/.bootstrapped /var/jb/.installed_palera1n /var/jb/.procursus_strapped /var/mobile/Library/Preferences/com.opa334.Dopamine.plist; do
+            [ ! -e "$p" ] || echo "present $p"
+          done
+          echo '=== END READ ONLY ==='
+          REMOTE
+          } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
