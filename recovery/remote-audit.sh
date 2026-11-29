@@ -11,7 +11,9 @@ cat > mkread.c << 'CEOF'
 #include <stdlib.h>
 #include <unistd.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
+
+// mach_vm.h is blocked on iOS, declare manually
+extern kern_return_t mach_vm_read_overwrite(vm_map_t, uint64_t, uint64_t, uint64_t, uint64_t*);
 
 // Known from dimentio
 #define KBASE 0xFFFFFFF01A35C000ULL
