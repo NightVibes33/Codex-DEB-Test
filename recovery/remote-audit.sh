@@ -2,7 +2,7 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "KREAD RETRY"
+sec "KREAD WITH PHYSRW INIT"
 cd /tmp
 
 cat > /tmp/ent.plist << 'ENTEOF'
@@ -28,7 +28,7 @@ cat > /tmp/ent.plist << 'ENTEOF'
 </plist>
 ENTEOF
 
-cat > kr40.c << 'CEOF'
+cat > kr41.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <dlfcn.h>
@@ -58,96 +58,93 @@ int main(void) {
     int st; waitpid(jp,&st,0);
     printf("debugged\n");fflush(stdout);
 
-    // Small delay to let daemon process
-    usleep(100000);
-
     // 2. Load libjailbreak
     void *jb=dlopen("/var/jb/basebin/libjailbreak.dylib",RTLD_NOW);
-    printf("jb=%p\n",jb);fflush(stdout);
-    if(!jb) return 1;
+    if(!jb){printf("no jb\n");return 1;}
 
-    // 3. Try checkin with crash protection
+    // 3. Checkin
     int(*ci)(void)=dlsym(jb,"jbclient_process_checkin");
-    int ci_rc = -999;
-    TRY {
-        ci_rc = ci();
-    } ENDTRY;
-    printf("checkin=%d\n",ci_rc);fflush(stdout);
-    if(ci_rc != 0) {
-        // Try again after another delay
-        usleep(200000);
-        TRY {
-            ci_rc = ci();
-        } ENDTRY;
-        printf("checkin2=%d\n",ci_rc);fflush(stdout);
+    int rc=ci();
+    printf("checkin=%d\n",rc);fflush(stdout);
+
+    // 4. Get physrw (this was in deploy36 and may init the krw primitives)
+    int(*physrw)(void)=dlsym(jb,"jbclient_root_get_physrw");
+    printf("physrw_fn=%p\n",(void*)physrw);fflush(stdout);
+    if(physrw){
+        int pr=0;
+        TRY { pr=physrw(); } ENDTRY;
+        printf("physrw=%d\n",pr);fflush(stdout);
+        // Call twice like deploy36 did
+        usleep(50000);
+        TRY { pr=physrw(); } ENDTRY;
+        printf("physrw2=%d\n",pr);fflush(stdout);
     }
 
-    // 4. Load libkrw regardless
+    // 5. Load libkrw
     void *krw=dlopen("/var/jb/usr/lib/libkrw.0.dylib",RTLD_NOW);
-    printf("krw=%p\n",krw);fflush(stdout);
-    if(!krw){printf("no krw: %s\n",dlerror());return 1;}
-
+    if(!krw){printf("no krw\n");return 1;}
     int(*kr)(uint64_t,void*,size_t)=dlsym(krw,"kread");
     uint64_t(*kb)(void)=dlsym(krw,"kbase");
-    printf("kr=%p kb=%p\n",(void*)kr,(void*)kb);fflush(stdout);
 
-    // 5. Try kbase
-    uint64_t kbase = 0;
-    TRY {
-        kbase = kb();
-    } ENDTRY;
+    // 6. kbase
+    uint64_t kbase=0;
+    TRY { kbase=kb(); } ENDTRY;
     printf("kbase=0x%llX\n",(unsigned long long)kbase);fflush(stdout);
-    if(!kbase) return 1;
 
-    // 6. Read magic
-    uint32_t magic=0;
-    TRY {
-        kr(kbase,&magic,4);
-    } ENDTRY;
-    printf("magic=0x%08X\n",magic);fflush(stdout);
-    if(magic!=0xFEEDFACF){printf("bad\n");return 1;}
-
-    // 7. Parse segments
-    uint32_t ncmds=0;
-    kr(kbase+16,&ncmds,4);
-    printf("ncmds=%u\n",ncmds);fflush(stdout);
-    if(ncmds>60) ncmds=60;
-
-    uint64_t off=kbase+32;
-    for(uint32_t i=0;i<ncmds;i++){
-        uint32_t cmd=0,cmdsize=0;
-        kr(off,&cmd,4);
-        kr(off+4,&cmdsize,4);
-        if(cmdsize<8||cmdsize>0x10000)break;
-        if(cmd==0x19){ // LC_SEGMENT_64
-            char segname[17]={0};
-            kr(off+8,segname,16);
-            uint64_t vmaddr=0,vmsize=0;
-            kr(off+24,&vmaddr,8);
-            kr(off+32,&vmsize,8);
-            printf("SEG %-16s 0x%llX 0x%llX\n",segname,
-                   (unsigned long long)vmaddr,(unsigned long long)vmsize);
-        }
-        off+=cmdsize;
+    if(!kbase){
+        // Try alternative: read kbase from libjailbreak
+        // Dopamine stores kernel base in a known location
+        uint64_t(*jb_kb)(void)=dlsym(jb,"unsandbox");
+        // Actually, try using dimentio to get kbase
+        printf("kbase failed, trying dimentio\n");fflush(stdout);
+        // Known kbase from previous runs
+        kbase = 0xFFFFFFF01A35C000ULL;
+        printf("using known kbase=0x%llX\n",(unsigned long long)kbase);fflush(stdout);
     }
+
+    // 7. Try kread with known kbase
+    uint32_t magic=0;
+    int rr=-1;
+    TRY { rr=kr(kbase,&magic,4); } ENDTRY;
+    printf("kread rc=%d magic=0x%08X\n",rr,magic);fflush(stdout);
+
+    if(magic==0xFEEDFACF){
+        printf("KREAD WORKS!\n");fflush(stdout);
+        // Parse segments
+        uint32_t ncmds=0;
+        kr(kbase+16,&ncmds,4);
+        printf("ncmds=%u\n",ncmds);
+        if(ncmds>60) ncmds=60;
+        uint64_t off=kbase+32;
+        for(uint32_t i=0;i<ncmds;i++){
+            uint32_t cmd=0,cmdsize=0;
+            kr(off,&cmd,4);
+            kr(off+4,&cmdsize,4);
+            if(cmdsize<8||cmdsize>0x10000)break;
+            if(cmd==0x19){
+                char segname[17]={0};
+                kr(off+8,segname,16);
+                uint64_t vmaddr=0,vmsize=0;
+                kr(off+24,&vmaddr,8);
+                kr(off+32,&vmsize,8);
+                printf("SEG %-16s 0x%llX 0x%llX\n",segname,
+                       (unsigned long long)vmaddr,(unsigned long long)vmsize);
+            }
+            off+=cmdsize;
+        }
+    } else {
+        printf("kread failed too\n");
+    }
+
     fflush(stdout);
     printf("DONE\n");
     return 0;
 }
 CEOF
-clang -o /tmp/kr40 /tmp/kr40.c -arch arm64 2>&1
+clang -o /tmp/kr41 /tmp/kr41.c -arch arm64 2>&1
 echo "cc=$?"
-ldid -S/tmp/ent.plist /tmp/kr40 2>&1
-echo "sign=$?"
+ldid -S/tmp/ent.plist /tmp/kr41 2>&1
+timeout 20 /tmp/kr41 2>&1
+echo "exit=$?"
 
-# Try multiple times in case of transient failures
-for attempt in 1 2 3; do
-    echo "--- attempt $attempt ---"
-    timeout 15 /tmp/kr40 2>&1
-    rc=$?
-    echo "exit=$rc"
-    if [ $rc -eq 0 ]; then break; fi
-    sleep 1
-done
-
-sec "DONE40"
+sec "DONE41"
