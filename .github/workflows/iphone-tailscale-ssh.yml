@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Restore checksum-verified ElleKit and inspect previous package state
+      - name: Inspect Claude launcher crash
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,45 +38,22 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          curl --fail --location --retry 2 --max-time 60 'https://cydia.tmp.onl/repositories/23/packages/1984/download' -o ellekit.deb
-          echo 'b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b  ellekit.deb' | sha256sum -c -
-          test "$(dpkg-deb -f ellekit.deb Package)" = ellekit
-          test "$(dpkg-deb -f ellekit.deb Architecture)" = iphoneos-arm64
-          test "$(dpkg-deb -f ellekit.deb Version)" = 1.1.3
-          dpkg-deb -f ellekit.deb Package Version Architecture
-          sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'umask 077; cat > /var/mobile/Media/ellekit-verified-recovery.deb' < ellekit.deb
-          {
-            printf '%s\n' "$SSHPASS"
-            cat <<'REMOTE'
-          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          set -eu
-          test "$(id -u)" = 0
-          test -f /var/jb/.installed_dopamine
-          p=/var/mobile/Media/ellekit-verified-recovery.deb
-          echo '=== VERIFIED PACKAGE ==='
-          printf '%s  %s\n' b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b "$p" | sha256sum -c -
-          echo '=== SIMULATION ==='
-          apt-get -s --no-remove install "$p" >/var/mobile/Media/ellekit-verified-plan.txt 2>&1 || { tail -n 25 /var/mobile/Media/ellekit-verified-plan.txt; exit 3; }
-          grep -E '^(Inst|Conf|Remv)|^E:|newly installed' /var/mobile/Media/ellekit-verified-plan.txt || true
-          echo '=== INSTALLATION ==='
-          apt-get -y --no-remove install "$p"
-          dpkg-query -W ellekit
-          for p in /var/jb/usr/lib/libellekit.dylib /var/jb/usr/lib/libsubstrate.dylib /var/jb/usr/lib/TweakLoader.dylib /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries; do
-            test -e "$p" && echo "present $p" || echo "missing $p"
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" /bin/sh -s <<'REMOTE'
+          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
+          app=/var/jb/Applications/ClaudeCode.app
+          echo '=== APP METADATA ==='
+          ls -ld "$app"
+          ls -l "$app" | head -n 30
+          plutil -p "$app/Info.plist" 2>/dev/null | grep -Ei 'CFBundleExecutable|CFBundleIdentifier|MinimumOSVersion|CFBundleDisplayName' || true
+          echo '=== CRASH SUMMARY ==='
+          for f in $(find /var/mobile/Library/Logs/CrashReporter -maxdepth 2 -iname 'ClaudeCode*.ips' -type f 2>/dev/null | sort | tail -n 2); do
+            grep -E '"(exception|termination|faultingThread|app_name|procName|indicator|namespace|reason|asi)"' "$f" | cut -c1-350 | head -n 20
           done
-          echo '=== RECOVERY INVENTORY ==='
-          for f in /var/jb/var/lib/dpkg/status-old /var/jb/var/backups/dpkg.status* /var/backups/dpkg.status* /var/mobile/Media/jailbreak-package-recovery-*/status; do
-            [ -f "$f" ] || continue
-            printf '%s count=' "$(basename "$f")"; grep -c '^Status: install ok installed$' "$f" || true
-          done
-          echo '=== VERIFY TROLLSTORE ==='
-          for app in /var/containers/Bundle/Application/*/TrollStore.app /var/jb/Applications/TrollStore.app /Applications/TrollStore.app; do
-            [ -f "$app/Info.plist" ] || continue
-            if plutil -convert xml1 -o - "$app/Info.plist" 2>/dev/null | grep -q 'apple-magnifier'; then echo trollstore_scheme_present=yes; else echo trollstore_scheme_plist_check=inconclusive; fi
-          done
-          echo '=== VERIFY CLAUDE ==='
-          dpkg-query -W com.anthropic.claude-code
-          test -d /var/jb/Applications/ClaudeCode.app && echo claude_bundle=present
-          echo '=== FINISHED WITHOUT REBOOT ==='
+          echo '=== LAUNCHER FILE TYPE ==='
+          file "$app/ClaudeCode" 2>/dev/null || true
+          echo '=== CLI ==='
+          ls -l /var/jb/usr/local/bin/claude /var/jb/usr/local/bin/claude-auth
+          echo '=== TERMINAL APP ==='
+          ls -ld /var/jb/Applications/NewTerm.app
+          echo '=== END ==='
           REMOTE
-          } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
