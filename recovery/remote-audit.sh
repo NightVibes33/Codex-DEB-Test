@@ -2,7 +2,21 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "KREAD WITH PHYSRW INIT"
+sec "JB DAEMON STATUS"
+# Check jailbreakd status
+launchctl list | grep -i jailbreak 2>&1 || echo "no jailbreakd in launchctl"
+ls -la /var/jb/basebin/jailbreakd 2>&1
+# Check if jailbreakd is running
+ps aux | grep -i jailbreak | grep -v grep 2>&1 || echo "no jailbreakd process"
+# Check launchd plist
+ls /var/jb/Library/LaunchDaemons/ 2>&1
+cat /var/jb/basebin/LaunchDaemons/*.plist 2>&1 | head -30
+
+sec "TRY LDRESTART"
+# Try ldrestart to refresh jailbreak state
+# This restarts all userspace daemons including jailbreakd
+echo "attempting ldrestart..."
+# First compile and sign the binary BEFORE ldrestart
 cd /tmp
 
 cat > /tmp/ent.plist << 'ENTEOF'
@@ -28,7 +42,7 @@ cat > /tmp/ent.plist << 'ENTEOF'
 </plist>
 ENTEOF
 
-cat > kr41.c << 'CEOF'
+cat > kr42.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <dlfcn.h>
@@ -51,66 +65,49 @@ int main(void) {
     signal(SIGBUS, handler);
     printf("pid=%d\n",getpid());fflush(stdout);
 
-    // 1. proc_set_debugged
     char pidstr[16]; snprintf(pidstr,sizeof(pidstr),"%d",getpid());
     char *a[]={"/var/jb/usr/bin/jbctl","proc_set_debugged",pidstr,NULL};
     pid_t jp; posix_spawn(&jp,a[0],NULL,NULL,a,environ);
     int st; waitpid(jp,&st,0);
     printf("debugged\n");fflush(stdout);
 
-    // 2. Load libjailbreak
     void *jb=dlopen("/var/jb/basebin/libjailbreak.dylib",RTLD_NOW);
-    if(!jb){printf("no jb\n");return 1;}
+    if(!jb){printf("no jb: %s\n",dlerror());return 1;}
+    printf("jb=%p\n",jb);fflush(stdout);
 
-    // 3. Checkin
     int(*ci)(void)=dlsym(jb,"jbclient_process_checkin");
-    int rc=ci();
-    printf("checkin=%d\n",rc);fflush(stdout);
+    int ci_rc=-1;
+    TRY { ci_rc=ci(); } ENDTRY;
+    printf("checkin=%d\n",ci_rc);fflush(stdout);
 
-    // 4. Get physrw (this was in deploy36 and may init the krw primitives)
+    // Get physrw to init primitives
     int(*physrw)(void)=dlsym(jb,"jbclient_root_get_physrw");
-    printf("physrw_fn=%p\n",(void*)physrw);fflush(stdout);
     if(physrw){
-        int pr=0;
+        int pr=-1;
         TRY { pr=physrw(); } ENDTRY;
         printf("physrw=%d\n",pr);fflush(stdout);
-        // Call twice like deploy36 did
-        usleep(50000);
-        TRY { pr=physrw(); } ENDTRY;
-        printf("physrw2=%d\n",pr);fflush(stdout);
     }
 
-    // 5. Load libkrw
     void *krw=dlopen("/var/jb/usr/lib/libkrw.0.dylib",RTLD_NOW);
-    if(!krw){printf("no krw\n");return 1;}
+    if(!krw){printf("no krw: %s\n",dlerror());return 1;}
+    printf("krw=%p\n",krw);fflush(stdout);
+
     int(*kr)(uint64_t,void*,size_t)=dlsym(krw,"kread");
     uint64_t(*kb)(void)=dlsym(krw,"kbase");
 
-    // 6. kbase
     uint64_t kbase=0;
     TRY { kbase=kb(); } ENDTRY;
     printf("kbase=0x%llX\n",(unsigned long long)kbase);fflush(stdout);
 
-    if(!kbase){
-        // Try alternative: read kbase from libjailbreak
-        // Dopamine stores kernel base in a known location
-        uint64_t(*jb_kb)(void)=dlsym(jb,"unsandbox");
-        // Actually, try using dimentio to get kbase
-        printf("kbase failed, trying dimentio\n");fflush(stdout);
-        // Known kbase from previous runs
-        kbase = 0xFFFFFFF01A35C000ULL;
-        printf("using known kbase=0x%llX\n",(unsigned long long)kbase);fflush(stdout);
-    }
+    // Also try the known kbase
+    if(!kbase) kbase=0xFFFFFFF01A35C000ULL;
 
-    // 7. Try kread with known kbase
     uint32_t magic=0;
-    int rr=-1;
-    TRY { rr=kr(kbase,&magic,4); } ENDTRY;
-    printf("kread rc=%d magic=0x%08X\n",rr,magic);fflush(stdout);
+    TRY { kr(kbase,&magic,4); } ENDTRY;
+    printf("magic=0x%08X\n",magic);fflush(stdout);
 
     if(magic==0xFEEDFACF){
-        printf("KREAD WORKS!\n");fflush(stdout);
-        // Parse segments
+        printf("KREAD WORKS\n");
         uint32_t ncmds=0;
         kr(kbase+16,&ncmds,4);
         printf("ncmds=%u\n",ncmds);
@@ -132,8 +129,6 @@ int main(void) {
             }
             off+=cmdsize;
         }
-    } else {
-        printf("kread failed too\n");
     }
 
     fflush(stdout);
@@ -141,10 +136,19 @@ int main(void) {
     return 0;
 }
 CEOF
-clang -o /tmp/kr41 /tmp/kr41.c -arch arm64 2>&1
+clang -o /tmp/kr42 /tmp/kr42.c -arch arm64 2>&1
 echo "cc=$?"
-ldid -S/tmp/ent.plist /tmp/kr41 2>&1
-timeout 20 /tmp/kr41 2>&1
+ldid -S/tmp/ent.plist /tmp/kr42 2>&1
+echo "sign=$?"
+
+# Now try ldrestart to refresh jailbreakd, then run after it comes back
+echo "running ldrestart..."
+ldrestart 2>&1 &
+sleep 8
+echo "post-ldrestart"
+
+# Run the binary
+timeout 20 /tmp/kr42 2>&1
 echo "exit=$?"
 
-sec "DONE41"
+sec "DONE42"
