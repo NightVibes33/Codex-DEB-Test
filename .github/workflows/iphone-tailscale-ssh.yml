@@ -38,7 +38,7 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          sshpass -e ssh "${opts[@]}" mobile@"$HOST" /bin/sh -s <<'REMOTE'
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
           app=/var/jb/Applications/ClaudeCode.app
           echo '=== APP METADATA ==='
@@ -51,6 +51,8 @@ jobs:
           done
           echo '=== LAUNCHER FILE TYPE ==='
           file "$app/ClaudeCode" 2>/dev/null || true
+          echo '=== LAUNCHER PATH REFERENCES ==='
+          strings "$app/ClaudeCode" 2>/dev/null | grep -E '/bin/(sh|zsh|bash)|/usr/(bin|local)|/var/jb|posix_spawn' | head -n 25 || true
           echo '=== CLI ==='
           ls -l /var/jb/usr/local/bin/claude /var/jb/usr/local/bin/claude-auth
           echo '=== TERMINAL APP ==='
