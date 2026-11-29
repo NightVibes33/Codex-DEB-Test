@@ -2,7 +2,7 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "DIMENTIO APPROACH"
+sec "DIMENTIO KREAD VIA LIBRARY"
 cd /tmp
 
 cat > /tmp/ent.plist << 'ENTEOF'
@@ -28,31 +28,13 @@ cat > /tmp/ent.plist << 'ENTEOF'
 </plist>
 ENTEOF
 
-# Approach: use dimentio binary to read kernel memory
-# dimentio's main() calls dimentio_init(), reads/writes kernel, then dimentio_term()
-# We can look at how dimentio uses its internal primitives
-# First, let's see what dimentio does with arguments
-sec "DIMENTIO HELP"
-timeout 5 /var/jb/usr/bin/dimentio 2>&1 || true
-
-sec "DIMENTIO NOARG"
-# Run dimentio with no args - it prints kernel info
-timeout 10 /var/jb/usr/bin/dimentio 2>&1
-echo "exit=$?"
-
-# Now the key insight: dimentio's source code (open source by 0x7ff)
-# uses IOSurface exploit to get kernel R/W. After dimentio_init(),
-# it has working kread/kwrite internally. The functions are static/internal.
-# But we can link against the dylib and call init, then scan for the
-# internal function pointers stored in globals.
-
-sec "SCAN INTERNALS"
-cat > /tmp/kscan.c << 'CEOF'
+cat > /tmp/kover.c << 'CEOF'
 #include <stdio.h>
 #include <stdlib.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 #include <mach/mach.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -60,187 +42,182 @@ cat > /tmp/kscan.c << 'CEOF'
 static jmp_buf jbuf;
 static void crash_handler(int s){longjmp(jbuf,s);}
 
-// After dimentio_init(), the library has kernel R/W set up internally.
-// The dimentio source defines global function pointers:
-//   kread_buf_t kread_buf;
-//   kwrite_buf_t kwrite_buf;
-// These are global variables in the dylib's data segment.
-// Even though they're not exported as symbols, we can find them
-// by scanning the loaded image's data section.
+// dimentio source defines these as global (non-static) variables:
+// kread_buf_t kread_buf;   // typedef kern_return_t (*kread_buf_t)(uint64_t addr, void *buf, size_t sz)
+// kwrite_buf_t kwrite_buf;
+// They are NOT exported via __attribute__((visibility)), but they ARE
+// in the dylib's symbol table as private external symbols.
+// dlsym won't find them, but we can find them by scanning.
 
-int main(void) {
+typedef kern_return_t (*kread_buf_t)(uint64_t addr, void *buf, size_t sz);
+typedef kern_return_t (*kwrite_buf_t)(uint64_t addr, const void *buf, size_t sz);
+
+int main(int argc, char **argv) {
     void *dim = dlopen("/var/jb/usr/lib/libdimentio.0.dylib", RTLD_NOW);
     if(!dim){printf("dlopen fail: %s\n",dlerror());return 1;}
 
-    // Redirect stdout to capture init output
-    int pipefd[2];
-    pipe(pipefd);
-    int saved_stdout = dup(1);
-    dup2(pipefd[1], 1);
+    // Get base address
+    Dl_info info;
+    void *init_fn = dlsym(dim, "dimentio_init");
+    if(!dladdr(init_fn, &info)){printf("dladdr fail\n");return 1;}
 
-    int(*init_fn)(void) = dlsym(dim, "dimentio_init");
-    int rc = init_fn();
+    uint64_t base = (uint64_t)info.dli_fbase;
+    printf("dylib base: %p\n", info.dli_fbase);
+    printf("init at: %p (offset 0x%llx)\n", init_fn, (uint64_t)init_fn - base);
 
-    // Restore stdout
+    // Call init - capture stdout
+    int pfd[2];
+    if(pipe(pfd)<0){perror("pipe");return 1;}
+    int sout = dup(1);
+    dup2(pfd[1], 1);
+
+    int(*initf)(void) = (int(*)(void))init_fn;
+    int rc = initf();
+
     fflush(stdout);
-    dup2(saved_stdout, 1);
-    close(pipefd[1]);
+    dup2(sout, 1);
+    close(pfd[1]);
 
-    // Read captured output
-    char buf[4096] = {0};
-    read(pipefd[0], buf, sizeof(buf)-1);
-    close(pipefd[0]);
+    char capbuf[8192]={0};
+    read(pfd[0], capbuf, sizeof(capbuf)-1);
+    close(pfd[0]);
 
     printf("init()=%d\n", rc);
-    printf("captured: %s\n", buf);
 
-    if(rc != 0) {
-        printf("init failed\n");
-        return 1;
-    }
-
-    // Parse kbase from output
+    // Parse kbase
     uint64_t kbase = 0;
-    char *p = strstr(buf, "kbase: ");
-    if(p) {
-        kbase = strtoull(p+7, NULL, 16);
-        printf("kbase=0x%llx\n", (unsigned long long)kbase);
-    }
+    char *p = strstr(capbuf, "kbase: ");
+    if(p) kbase = strtoull(p+7, NULL, 16);
+    printf("kbase=0x%llx\n", (unsigned long long)kbase);
 
-    // Now scan the dylib's loaded segments for function pointers
-    // The dylib is loaded at some base. We know init's address.
-    uint64_t init_addr = (uint64_t)init_fn;
-    printf("init_fn at %p\n", init_fn);
-
-    // dimentio source has these globals at file scope:
-    // kread_buf_t kread_buf = NULL;
-    // kwrite_buf_t kwrite_buf = NULL;
-    // After init, they should be non-NULL function pointers
-    // pointing into the dylib's text segment.
-
-    // The dylib base is init_addr rounded down to page boundary
-    // then search backwards for the mach-o header
-    uint64_t page = init_addr & ~0xFFFULL;
-    uint32_t *hp = NULL;
-    for(int i = 0; i < 256; i++) {
-        uint32_t *candidate = (uint32_t*)(page - i * 0x1000);
-        signal(SIGSEGV, crash_handler);
-        signal(SIGBUS, crash_handler);
-        if(setjmp(jbuf)==0) {
-            if(*candidate == 0xFEEDFACF) { // MH_MAGIC_64
-                hp = candidate;
-                printf("mach-o header at %p\n", hp);
-                break;
-            }
-        }
-    }
-
-    if(!hp) {
-        printf("could not find mach-o header\n");
-        // Try using Dl_info
-        Dl_info info;
-        if(dladdr(init_fn, &info)) {
-            printf("dli_fbase=%p dli_fname=%s\n", info.dli_fbase, info.dli_fname);
-            hp = (uint32_t*)info.dli_fbase;
-        }
-    }
-
-    if(!hp) {
-        printf("FAIL: no header\n");
+    if(rc != 0 || kbase == 0) {
+        printf("FAILED\n");
         return 1;
     }
 
-    uint64_t dylib_base = (uint64_t)hp;
-    printf("dylib_base=0x%llx\n", (unsigned long long)dylib_base);
-
-    // Parse mach-o to find __DATA segment
-    // header is 32 bytes for 64-bit
-    uint32_t ncmds = hp[4]; // number of load commands
-    printf("ncmds=%u\n", ncmds);
-
-    uint8_t *cmd = (uint8_t*)(hp) + 32; // skip mach_header_64
-    uint64_t data_addr = 0, data_size = 0;
-
-    for(uint32_t i = 0; i < ncmds && i < 64; i++) {
-        uint32_t cmd_type = *(uint32_t*)cmd;
-        uint32_t cmd_size = *(uint32_t*)(cmd+4);
-
-        if(cmd_type == 0x19) { // LC_SEGMENT_64
-            char *segname = (char*)(cmd+8);
-            uint64_t vmaddr = *(uint64_t*)(cmd+24);
-            uint64_t vmsize = *(uint64_t*)(cmd+32);
-            uint64_t slide = dylib_base; // simplified
-            printf("seg: %.16s vmaddr=0x%llx vmsize=0x%llx\n",
-                   segname, (unsigned long long)vmaddr, (unsigned long long)vmsize);
-            if(strncmp(segname, "__DATA", 6) == 0) {
-                data_addr = dylib_base + vmaddr; // need to account for ASLR
-                data_size = vmsize;
-            }
-        }
-        cmd = cmd + cmd_size;
+    // Now scan dylib's data segment for the kread_buf/kwrite_buf function pointers
+    // After init(), these should be set to point to internal functions
+    // Parse mach-o header to find __DATA segment
+    uint32_t *mh = (uint32_t*)base;
+    if(*mh != 0xFEEDFACF) {
+        printf("bad magic: 0x%x\n", *mh);
+        return 1;
     }
 
-    // Actually, with ASLR the segments are slid. Use Dl_info base.
-    // vmaddr in the binary is the unslid address. slide = dli_fbase - __TEXT.vmaddr
-    // Let's just scan from dli_fbase + known offsets
+    uint32_t ncmds = mh[4];
+    uint32_t sizeofcmds = mh[5];
+    uint8_t *lc = (uint8_t*)(base + 32); // after mach_header_64
 
-    // Simpler: scan 64KB after the text segment for non-zero 8-byte values
-    // that look like function pointers (in the dylib's text range)
-    uint64_t text_start = dylib_base;
-    uint64_t text_end = text_start + 0x20000; // generous text estimate
+    uint64_t text_vmaddr = 0, text_vmsize = 0;
+    uint64_t data_vmaddr = 0, data_vmsize = 0;
+    uint64_t data_fileoff = 0;
 
-    printf("\nScanning data region for function pointers...\n");
-    // The __DATA segment typically follows __TEXT
-    // Scan from dylib_base + 0x4000 onwards for a few pages
-    int found = 0;
+    for(uint32_t i = 0; i < ncmds && i < 32; i++) {
+        uint32_t cmd = *(uint32_t*)lc;
+        uint32_t csz = *(uint32_t*)(lc+4);
+        if(cmd == 0x19) { // LC_SEGMENT_64
+            char *name = (char*)(lc+8);
+            uint64_t va = *(uint64_t*)(lc+24);
+            uint64_t vs = *(uint64_t*)(lc+32);
+            uint64_t fo = *(uint64_t*)(lc+40);
+            printf("seg %.16s va=0x%llx sz=0x%llx fo=0x%llx\n",
+                   name, (unsigned long long)va, (unsigned long long)vs, (unsigned long long)fo);
+            if(strncmp(name, "__TEXT", 6)==0) { text_vmaddr=va; text_vmsize=vs; }
+            if(strncmp(name, "__DATA", 6)==0) { data_vmaddr=va; data_vmsize=vs; data_fileoff=fo; }
+        }
+        lc += csz;
+    }
+
+    // The slide is base - text_vmaddr (since __TEXT is first and contains the header)
+    int64_t slide = (int64_t)base - (int64_t)text_vmaddr;
+    printf("slide=0x%llx\n", (unsigned long long)slide);
+
+    uint64_t data_start = data_vmaddr + slide;
+    printf("data segment at 0x%llx size 0x%llx\n",
+           (unsigned long long)data_start, (unsigned long long)data_vmsize);
+
+    // Scan data segment for values that look like function pointers
+    // (pointing into the dylib's text segment)
+    uint64_t text_lo = text_vmaddr + slide;
+    uint64_t text_hi = text_lo + text_vmsize;
+
+    printf("\nScanning __DATA for func ptrs in [0x%llx, 0x%llx)...\n",
+           (unsigned long long)text_lo, (unsigned long long)text_hi);
+
+    kread_buf_t found_kread = NULL;
+    kwrite_buf_t found_kwrite = NULL;
+    int nfound = 0;
+
     signal(SIGSEGV, crash_handler);
     signal(SIGBUS, crash_handler);
 
-    for(uint64_t off = 0x4000; off < 0x10000; off += 8) {
+    for(uint64_t off = 0; off < data_vmsize; off += 8) {
         if(setjmp(jbuf)==0) {
-            uint64_t val = *(uint64_t*)(dylib_base + off);
-            // Check if it looks like a function pointer in the dylib
-            if(val >= text_start && val < text_end && val != 0) {
-                printf("  [+0x%llx] = 0x%llx (potential func ptr)\n",
-                       (unsigned long long)off, (unsigned long long)val);
-                found++;
-                if(found > 20) break;
+            uint64_t val = *(uint64_t*)(data_start + off);
+            if(val >= text_lo && val < text_hi) {
+                printf("  data+0x%04llx = 0x%llx (func ptr #%d)\n",
+                       (unsigned long long)off, (unsigned long long)val, nfound);
+                // The first two function pointers in the data segment after init
+                // are likely kread_buf and kwrite_buf
+                if(nfound == 0) found_kread = (kread_buf_t)val;
+                if(nfound == 1) found_kwrite = (kwrite_buf_t)val;
+                nfound++;
+                if(nfound > 15) break; // don't go crazy
             }
         }
     }
 
-    // Also try: after init, check if we can call task_for_pid(0)
-    // dimentio sets up its own tfp0
-    sec_fn:
-    printf("\nTrying task_for_pid...\n");
-    mach_port_t tfp0 = MACH_PORT_NULL;
-    kern_return_t kr = task_for_pid(mach_task_self(), 0, &tfp0);
-    printf("task_for_pid(0) kr=%d tfp0=0x%x\n", kr, tfp0);
+    printf("\nFound %d potential func ptrs\n", nfound);
 
-    if(tfp0 != MACH_PORT_NULL && kr == 0) {
-        printf("GOT TFP0!\n");
-        // Try reading kernel base
-        if(kbase) {
-            vm_size_t sz = 8;
-            uint64_t val = 0;
-            kr = vm_read_overwrite(tfp0, kbase, 8, (vm_address_t)&val, &sz);
-            printf("vm_read(kbase) kr=%d val=0x%llx\n", kr, (unsigned long long)val);
+    // Try each found pointer as kread
+    if(kbase && nfound > 0) {
+        printf("\nTrying found pointers as kread(kbase)...\n");
+        // Reset scan and try each one
+        int idx = 0;
+        for(uint64_t off = 0; off < data_vmsize && idx < nfound && idx < 8; off += 8) {
+            if(setjmp(jbuf)==0) {
+                uint64_t val = *(uint64_t*)(data_start + off);
+                if(val >= text_lo && val < text_hi) {
+                    kread_buf_t try_kr = (kread_buf_t)val;
+                    uint64_t result = 0;
+                    printf("  trying ptr#%d at data+0x%04llx... ", idx, (unsigned long long)off);
+                    fflush(stdout);
+
+                    if(setjmp(jbuf)==0) {
+                        kern_return_t kr = try_kr(kbase, &result, 8);
+                        printf("kr=%d val=0x%llx\n", kr, (unsigned long long)result);
+                        if(kr == 0 && result != 0) {
+                            printf("  *** KREAD WORKS! ptr#%d ***\n", idx);
+                            // Read PMGR base
+                            uint64_t pmgr_phys = 0x20E000000ULL;
+                            // We need phys-to-virt... but let's see what we got
+                            // The MH_MAGIC should be at kbase
+                            uint32_t kmagic = (uint32_t)(result & 0xFFFFFFFF);
+                            printf("  kbase magic: 0x%x (expect 0xFEEDFACF)\n", kmagic);
+                        }
+                    } else {
+                        printf("CRASHED\n");
+                    }
+                    idx++;
+                }
+            }
         }
     }
 
     // Cleanup
-    int(*term_fn)(void) = dlsym(dim, "dimentio_term");
-    if(term_fn) term_fn();
+    int(*termf)(void) = dlsym(dim, "dimentio_term");
+    if(termf) termf();
 
     printf("\nDONE\n");
     return 0;
 }
 CEOF
 
-clang -o /tmp/kscan /tmp/kscan.c -arch arm64 -Wno-deprecated-declarations 2>&1
-ldid -S/tmp/ent.plist /tmp/kscan 2>&1
+clang -o /tmp/kover /tmp/kover.c -arch arm64 -Wno-deprecated-declarations 2>&1
+echo "compile=$?"
+ldid -S/tmp/ent.plist /tmp/kover 2>&1
 jbctl proc_set_debugged $$ 2>&1
-timeout 15 /tmp/kscan 2>&1
-echo "scan_exit=$?"
+timeout 20 /tmp/kover 2>&1
+echo "run_exit=$?"
 
-sec "DONE48"
+sec "DONE49"
