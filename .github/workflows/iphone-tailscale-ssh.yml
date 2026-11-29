@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Diagnose current package state and TrollStore launch
+      - name: Test TrollStore startup and restore previous URL setting if needed
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,47 +38,39 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          {
-            printf '%s\n' "$SSHPASS"
-            cat <<'REMOTE'
+          if sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'TEST'
+          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
+          uiopen -b com.opa334.TrollStore || true
+          sleep 5
+          ps ax -o pid,comm | grep -E '/TrollStore.app/TrollStore$'
+          TEST
+          then
+            echo 'trollstore_initial_launch=running'
+          else
+            echo 'trollstore_initial_launch=failed'
+            {
+              printf '%s\n' "$SSHPASS"
+              cat <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          echo '=== PACKAGE AND TWEAK STATE ==='
-          dpkg-query -W ellekit com.anthropic.claude-code 2>&1
-          dpkg-query -s ellekit 2>/dev/null | grep -E '^(Status|Version):'
-          printf 'installed_packages='; grep -c '^Status: install ok installed$' /var/jb/var/lib/dpkg/status
-          for p in /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries /var/jb/Applications; do
-            ls -ld "$p" 2>/dev/null || continue
-            printf 'file_count='; find "$p/" -maxdepth 1 \( -name '*.app' -o -name '*.dylib' \) 2>/dev/null | wc -l
+          set -eu
+          test "$(id -u)" = 0
+          for app in /var/containers/Bundle/Application/*/TrollStore.app /var/jb/Applications/TrollStore.app /Applications/TrollStore.app; do
+            [ -x "$app/trollstorehelper" ] || continue
+            backup=/var/mobile/Media/TrollStore-Info-before-url-rollback.plist
+            [ -e "$backup" ] || cp -p "$app/Info.plist" "$backup"
+            "$app/trollstorehelper" url-scheme disable
+            uicache -p "$app"
+            echo 'trollstore_url_scheme_rolled_back=yes'
+            break
           done
-          echo '=== INSTALLED LOADER FILES ==='
-          dpkg-query -L ellekit 2>/dev/null | grep -E 'TweakLoader|TweakInject|libellekit|libsubstrate|CydiaSubstrate' | head -n 20
-          echo '=== PACKAGE BACKUPS ==='
-          for p in /var/jb/var/lib/dpkg/status-old /var/jb/var/backups/dpkg.status* /var/backups/dpkg.status* /var/mobile/Media/jailbreak-package-recovery-*/status; do
-            [ -f "$p" ] || continue
-            printf '%s ' "$(basename "$p")"
-            case "$p" in *.gz) gzip -dc "$p" | grep -c '^Status: install ok installed$';; *) grep -c '^Status: install ok installed$' "$p";; esac
-          done
-          echo '=== OLD BOOTSTRAPS ==='
-          for p in /private/preboot/*/dopamine*/procursus; do
-            [ -d "$p" ] || continue
-            if [ "$p" -ef /var/jb ]; then echo active_bootstrap; else echo inactive_bootstrap; fi
-            [ ! -f "$p/var/lib/dpkg/status" ] || grep -c '^Status: install ok installed$' "$p/var/lib/dpkg/status"
-          done
-          echo '=== TROLLSTORE ==='
-          uicache -l 2>/dev/null | grep -Ei 'TrollStore' | sed -E 's@ : .*@ : registered@' | head -n 5
-          for p in /var/containers/Bundle/Application/*/TrollStore.app /var/jb/Applications/TrollStore.app /Applications/TrollStore.app; do
-            [ -f "$p/Info.plist" ] || continue
-            echo 'trollstore_bundle=present'
-            ls -l "$p/TrollStore" "$p/Info.plist" "$p/trollstorehelper" 2>/dev/null | sed -E 's@/[^ ]*/TrollStore.app/@TrollStore.app/@g'
-            if command -v plutil >/dev/null; then plutil -lint "$p/Info.plist" 2>&1 | sed -E 's@/[^ ]*/TrollStore.app/@TrollStore.app/@g'; fi
-          done
-          echo '=== CRASH REPORT SUMMARY ==='
-          for f in $(find /var/mobile/Library/Logs/CrashReporter -maxdepth 2 -type f \( -iname 'TrollStore*.ips' -o -iname 'NewTerm*.ips' \) 2>/dev/null | sort | tail -n 4); do
-            echo "$(basename "$f")"
-            grep -E '"(exception|termination|faultingThread|namespace|reason|indicator|asi)"' "$f" | cut -c1-250 | head -n 12
-          done
-          echo '=== CLI PATH ==='
-          ls -l /var/jb/usr/local/bin/claude /var/jb/usr/local/bin/claude-auth
-          echo '=== END ==='
           REMOTE
-          } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
+            } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
+            sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'TEST'
+          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
+          uiopen -b com.opa334.TrollStore || true
+          sleep 5
+          if ps ax -o pid,comm | grep -E '/TrollStore.app/TrollStore$'; then echo trollstore_launch_after_rollback=running; else echo trollstore_launch_after_rollback=failed; fi
+          TEST
+          fi
+          echo '=== NEWTERM COMMAND PATH CHECK ==='
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" '/var/jb/usr/bin/zsh -lic "command -v claude; command -v claude-auth; command -v zsh; true"'
