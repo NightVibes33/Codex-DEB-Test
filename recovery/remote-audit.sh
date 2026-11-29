@@ -2,14 +2,13 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "FIND PHYSBASE WIDE SCAN"
-cat > /tmp/scanphys.c << 'SRC'
+sec "PHYSBASE SEARCH V2"
+cat > /tmp/scan2.c << 'SRC'
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include <unistd.h>
 #include <dlfcn.h>
-#include <string.h>
-#include <mach-o/loader.h>
 
 typedef int (*kbase_fn)(uint64_t *);
 typedef int (*kread_fn)(uint64_t, void *, size_t);
@@ -24,96 +23,100 @@ int main() {
     if (!kr) kr = (kread_fn)dlsym(h, "kreadbuf");
     if (!kb || !kr) return 1;
 
-    uint64_t base;
-    kb(&base);
+    uint64_t base; kb(&base);
     printf("kbase=0x%llX\n", (unsigned long long)base);
 
-    /* Parse MachO header to find __DATA segment */
-    struct mach_header_64 mh;
-    kr(base, &mh, sizeof(mh));
-    printf("ncmds=%u\n", mh.ncmds);
+    /* __DATA at kbase+0x7DC000, size 0xA8000 */
+    uint64_t data_start = base + 0x7DC000;
+    uint64_t data_end = data_start + 0xA8000;
 
-    uint64_t off = base + sizeof(mh);
-    uint64_t data_start = 0, data_size = 0;
-    uint64_t dataconst_start = 0, dataconst_size = 0;
-    for (uint32_t i = 0; i < mh.ncmds; i++) {
-        struct load_command lc;
-        kr(off, &lc, sizeof(lc));
-        if (lc.cmd == LC_SEGMENT_64) {
-            struct segment_command_64 sg;
-            kr(off, &sg, sizeof(sg));
-            printf("seg: %.16s vmaddr=0x%llX vmsize=0x%llX\n",
-                sg.segname, (unsigned long long)sg.vmaddr, (unsigned long long)sg.vmsize);
-            if (strncmp(sg.segname, "__DATA", 7) == 0) {
-                data_start = sg.vmaddr;
-                data_size = sg.vmsize;
-            }
-            if (strncmp(sg.segname, "__DATA_CONST", 13) == 0) {
-                dataconst_start = sg.vmaddr;
-                dataconst_size = sg.vmsize;
-            }
+    printf("Scanning __DATA 0x%llX - 0x%llX\n",
+        (unsigned long long)data_start, (unsigned long long)data_end);
+
+    /* Dump ALL page-aligned pairs in __DATA where both could be addresses */
+    printf("\nAll page-aligned candidate pairs:\n");
+    int count = 0;
+    for (uint64_t a = data_start; a < data_end - 16; a += 8) {
+        uint64_t v1, v2;
+        if (kr(a, &v1, 8)) continue;
+        if (kr(a+8, &v2, 8)) continue;
+
+        /* Broaden: physbase could be 0x8xxxxxxxx or 0x1xxxxxxxxx (depending on SoC)
+         * virtbase is 0xFFFFFFFxxxxxxxxx
+         * Both page-aligned */
+        int v1_phys = (v1 >= 0x800000000ULL && v1 < 0x900000000ULL && !(v1 & 0xFFF));
+        int v1_virt = (v1 >= 0xFFFFFFF000000000ULL && !(v1 & 0xFFF));
+        int v2_phys = (v2 >= 0x800000000ULL && v2 < 0x900000000ULL && !(v2 & 0xFFF));
+        int v2_virt = (v2 >= 0xFFFFFFF000000000ULL && !(v2 & 0xFFF));
+
+        if (v1_phys && v2_virt) {
+            printf("  [+0x%llX] phys=0x%llX virt=0x%llX\n",
+                (unsigned long long)(a - base), (unsigned long long)v1, (unsigned long long)v2);
+            count++;
         }
-        off += lc.cmdsize;
+        if (v2_phys && v1_virt) {
+            printf("  [+0x%llX] virt=0x%llX phys=0x%llX\n",
+                (unsigned long long)(a - base), (unsigned long long)v1, (unsigned long long)v2);
+            count++;
+        }
+    }
+    printf("Found %d candidate pairs\n", count);
+
+    /* Also dump a sample of values in __DATA to understand the data */
+    printf("\nSample values from __DATA (first 256 bytes):\n");
+    for (uint64_t a = data_start; a < data_start + 256; a += 8) {
+        uint64_t v;
+        if (kr(a, &v, 8) == 0) {
+            printf("  +0x%llX: 0x%016llX\n",
+                (unsigned long long)(a - base), (unsigned long long)v);
+        }
     }
 
-    printf("\n__DATA: 0x%llX size 0x%llX\n", (unsigned long long)data_start, (unsigned long long)data_size);
-    printf("__DATA_CONST: 0x%llX size 0x%llX\n", (unsigned long long)dataconst_start, (unsigned long long)dataconst_size);
-
-    /* Scan __DATA for gPhysBase/gVirtBase */
-    if (data_start && data_size) {
-        printf("\nScanning __DATA for gPhysBase/gVirtBase...\n");
-        uint64_t end = data_start + data_size;
-        if (end - data_start > 0x2000000) end = data_start + 0x2000000; /* cap at 32MB */
-        int found = 0;
-        for (uint64_t a = data_start; a < end - 16 && !found; a += 8) {
-            uint64_t v1, v2;
-            if (kr(a, &v1, 8)) continue;
-            if (kr(a+8, &v2, 8)) continue;
-            /* physbase is in DRAM range 0x8xxxxxxxx, virtbase is 0xFFFFFFFxxxxxxxxx */
-            if ((v1 & 0xFFFFFFF000000000ULL) == 0x800000000ULL &&
-                (v2 & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL &&
-                !(v1 & 0xFFF) && !(v2 & 0xFFF)) {
-                printf("FOUND: physbase=0x%llX virtbase=0x%llX at 0x%llX\n",
-                    (unsigned long long)v1, (unsigned long long)v2, (unsigned long long)a);
-                found = 1;
-
-                /* Test phys2kv: map PMGR and read */
-                uint64_t pmgr_phys = 0x20E000000ULL;
-                uint64_t pmgr_kv = pmgr_phys - v1 + v2;
-                printf("PMGR phys=0x%llX kv=0x%llX\n", (unsigned long long)pmgr_phys, (unsigned long long)pmgr_kv);
-                uint32_t pv;
-                int r = kr(pmgr_kv, &pv, 4);
-                printf("PMGR[0]: 0x%08X (r=%d)\n", pv, r);
-                r = kr(pmgr_kv + 0x68000, &pv, 4);
-                printf("PMGR+0x68000: 0x%08X (r=%d, state=%u)\n", pv, r, pv & 0xF);
-            }
-            if ((v2 & 0xFFFFFFF000000000ULL) == 0x800000000ULL &&
-                (v1 & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL &&
-                !(v1 & 0xFFF) && !(v2 & 0xFFF)) {
-                printf("FOUND(rev): physbase=0x%llX virtbase=0x%llX at 0x%llX\n",
-                    (unsigned long long)v2, (unsigned long long)v1, (unsigned long long)a);
-                found = 1;
-
-                uint64_t pmgr_phys = 0x20E000000ULL;
-                uint64_t pmgr_kv = pmgr_phys - v2 + v1;
-                printf("PMGR phys=0x%llX kv=0x%llX\n", (unsigned long long)pmgr_phys, (unsigned long long)pmgr_kv);
-                uint32_t pv;
-                int r = kr(pmgr_kv, &pv, 4);
-                printf("PMGR[0]: 0x%08X (r=%d)\n", pv, r);
-                r = kr(pmgr_kv + 0x68000, &pv, 4);
-                printf("PMGR+0x68000: 0x%08X (r=%d, state=%u)\n", pv, r, pv & 0xF);
-            }
-            if ((a & 0x3FFFF) == 0) printf("  at 0x%llX\n", (unsigned long long)(a - data_start));
+    /* Try PRELINK_DATA too */
+    uint64_t pdata_start = base + 0x99C000; /* 0x1ACF8000 - 0x1A35C000 */
+    uint64_t pdata_end = pdata_start + 0x140000;
+    printf("\nScanning PRELINK_DATA 0x%llX - 0x%llX...\n",
+        (unsigned long long)pdata_start, (unsigned long long)pdata_end);
+    count = 0;
+    for (uint64_t a = pdata_start; a < pdata_end - 16; a += 8) {
+        uint64_t v1, v2;
+        if (kr(a, &v1, 8)) continue;
+        if (kr(a+8, &v2, 8)) continue;
+        int v1_phys = (v1 >= 0x800000000ULL && v1 < 0x900000000ULL && !(v1 & 0xFFF));
+        int v1_virt = (v1 >= 0xFFFFFFF000000000ULL && !(v1 & 0xFFF));
+        int v2_phys = (v2 >= 0x800000000ULL && v2 < 0x900000000ULL && !(v2 & 0xFFF));
+        int v2_virt = (v2 >= 0xFFFFFFF000000000ULL && !(v2 & 0xFFF));
+        if ((v1_phys && v2_virt) || (v2_phys && v1_virt)) {
+            printf("  [+0x%llX] 0x%llX 0x%llX\n",
+                (unsigned long long)(a - base), (unsigned long long)v1, (unsigned long long)v2);
+            count++;
+            if (count > 20) { printf("  (truncated)\n"); break; }
         }
-        if (!found) printf("not found\n");
     }
+    printf("Found %d pairs in PRELINK_DATA\n", count);
+
+    /* Alternative approach: use kernproc (known from dimentio: 0xFFFFFFF01A486978)
+     * to find proc0, then find the kernel_map, then find PMGR mappings */
+    printf("\nDirect PMGR MMIO test:\n");
+    printf("Trying direct kread at typical PMGR kv addresses...\n");
+
+    /* On iOS, MMIO is typically mapped at high virtual addresses.
+     * With KTRR/AMCC, the IO space mapping starts at gVirtBase + (phys_offset).
+     * On A9: IO base = 0x200000000, DRAM base = 0x800000000.
+     * If gPhysBase=0x800000000, then IO phys 0x20E000000 would be at:
+     *   gVirtBase + (0x20E000000 - 0x800000000) = gVirtBase - 0x5F2000000
+     * But this won't work because IO is below DRAM, so phys2kv doesn't apply to IO.
+     *
+     * The kernel maps IO space with ml_io_map(). These mappings use a different
+     * virtual address range. Need to find them from IOKit registry.
+     */
+
     return 0;
 }
 SRC
-clang -O2 -o /tmp/scanphys /tmp/scanphys.c 2>&1
-ldid -S/tmp/ent.plist /tmp/scanphys 2>&1
-echo "=== SCAN ==="
-timeout 120 /tmp/scanphys 2>&1
+clang -O2 -o /tmp/scan2 /tmp/scan2.c 2>&1 && echo "compile OK"
+ldid -S/tmp/ent.plist /tmp/scan2 2>&1
+timeout 60 /tmp/scan2 2>&1
 echo "exit: $?"
 
-sec "DONE9"
+sec "DONE10"
