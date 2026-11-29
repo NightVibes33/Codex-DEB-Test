@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Assess dependencies of saved UI tweaks
+      - name: Recover compatible saved UI packages without removals
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -42,28 +42,39 @@ jobs:
             printf '%s\n' "$SSHPASS"
             cat <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          echo '=== RESTORE PLAN ==='
+          echo '=== RESTORE SAVED UI PACKAGES ==='
           set -eu
           test "$(id -u)" = 0
           saved=/var/mobile/Media/Erika/SavedPackages
           backup=/var/mobile/Media/tweak-recovery-before-restore
           mkdir -p "$backup"
-          cp -p /var/jb/Library/dpkg/status "$backup/status"
-          dpkg-query -W > "$backup/packages.txt"
-          for p in "$saved/com.ryannair05.cylinder_v1.1.2_iphoneos-arm64.deb" "$saved/com.cydiageek.chargingbanner_v1.0.0_iphoneos-arm64.deb" "$saved/com.dave1482.powerapp_v7.0_iphoneos-arm64.deb"; do
+          test -e "$backup/status" || cp -p /var/jb/Library/dpkg/status "$backup/status"
+          test -e "$backup/packages.txt" || dpkg-query -W > "$backup/packages.txt"
+          set -- "$saved/com.ryannair05.cylinder_v1.1.2_iphoneos-arm64.deb" "$saved/com.cydiageek.chargingbanner_v1.0.0_iphoneos-arm64.deb" "$saved/com.dave1482.powerapp_v7.0_iphoneos-arm64.deb" "$saved/u.blanxd.iponcc_v1.6_iphoneos-arm64.deb"
+          for p in "$@"; do
             [ -f "$p" ] || continue
-            echo "=== $(basename "$p") ==="
+            pkg=$(dpkg-deb -f "$p" Package)
+            echo "=== $pkg ==="
             dpkg-deb -f "$p" Package Version Architecture Depends
             test "$(dpkg-deb -f "$p" Architecture)" = iphoneos-arm64 || continue
-            if apt-get -s --no-remove install "$p" > "$backup/plan.txt" 2>&1; then
-              grep -E '^(Inst|Conf|Remv)|newly installed' "$backup/plan.txt" || true
-              if grep -q '^Remv ' "$backup/plan.txt"; then echo 'restore_skipped_removal'; continue; fi
-              echo 'restore_plan=available'
+            if apt-get -s --no-remove install "$p" > "$backup/plan.txt" 2>&1 && ! grep -q '^Remv ' "$backup/plan.txt"; then
+              grep -E '^(Inst|Conf)|newly installed' "$backup/plan.txt" || true
+              if DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install "$p" </dev/null > "$backup/install-$pkg.txt" 2>&1; then
+                echo "restored=$pkg"
+              else
+                tail -n 15 "$backup/install-$pkg.txt"
+                echo "blocked=$pkg"
+              fi
             else
               tail -n 12 "$backup/plan.txt"
-              echo 'restore_plan=blocked'
+              echo "blocked=$pkg"
             fi
           done
+          echo '=== VERIFY RESTORE ==='
+          for pkg in preferenceloader com.ryannair05.cylinder com.cydiageek.chargingbanner com.dave1482.powerapp u.blanxd.iponcc; do
+            dpkg-query -s "$pkg" 2>/dev/null | grep -E '^(Package|Status|Version):' || true
+          done
+          printf 'tweak_files='; find /var/jb/usr/lib/TweakInject -maxdepth 1 -type f 2>/dev/null | wc -l
           echo '=== END ==='
           REMOTE
           } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
