@@ -230,8 +230,94 @@ ENT
 ldid -S/tmp/ent.plist /tmp/overclock 2>&1
 echo "ldid+ent exit: $?"
 
-sec "RUN INFO"
-/tmp/overclock --info 2>&1
-echo "run exit: $?"
+sec "KREAD DIAGNOSTIC"
+# Test if kread works at all — read 8 bytes at kbase
+cat > /tmp/krwtest.c << 'KRWTEST'
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#include <errno.h>
+
+typedef int (*kbase_fn)(uint64_t *);
+typedef int (*kread_fn)(uint64_t, void *, size_t);
+
+int main() {
+    if (getuid()) { fprintf(stderr, "need root\n"); return 1; }
+    void *h = dlopen("/var/jb/usr/lib/libkrw-dopamine.dylib", RTLD_LAZY);
+    if (!h) h = dlopen("/var/jb/usr/lib/libkrw.0.dylib", RTLD_LAZY);
+    if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 1; }
+
+    kbase_fn kb = (kbase_fn)dlsym(h, "kbase");
+    kread_fn kr = (kread_fn)dlsym(h, "kread");
+    if (!kr) kr = (kread_fn)dlsym(h, "kreadbuf");
+    printf("kbase=%p kread=%p\n", (void*)kb, (void*)kr);
+    if (!kb || !kr) return 1;
+
+    uint64_t base;
+    int r = kb(&base);
+    printf("kbase()=%d base=0x%llX\n", r, (unsigned long long)base);
+    if (r) return 1;
+
+    /* Test small reads at kbase (MachO header) */
+    uint32_t magic;
+    r = kr(base, &magic, 4);
+    printf("kread(kbase,4)=%d magic=0x%08X\n", r, magic);
+
+    uint64_t val8;
+    r = kr(base, &val8, 8);
+    printf("kread(kbase,8)=%d val=0x%llX\n", r, (unsigned long long)val8);
+
+    /* Try reading at kbase+0x600000 (DATA segment area) */
+    r = kr(base + 0x600000, &val8, 8);
+    printf("kread(kbase+0x600000,8)=%d val=0x%llX\n", r, (unsigned long long)val8);
+
+    /* Try a 4096 byte read */
+    uint8_t buf[4096];
+    r = kr(base, buf, 4096);
+    printf("kread(kbase,4096)=%d\n", r);
+
+    r = kr(base, buf, 256);
+    printf("kread(kbase,256)=%d\n", r);
+
+    /* If 4096 fails but small reads work, we need to read in chunks */
+    if (r == 0) {
+        /* Scan for physbase/virtbase with small reads */
+        printf("\nScanning for gPhysBase/gVirtBase (8-byte reads)...\n");
+        int found = 0;
+        for (uint64_t off = 0x600000; off < 0xC00000 && !found; off += 8) {
+            uint64_t v1, v2;
+            r = kr(base + off, &v1, 8);
+            if (r) continue;
+            r = kr(base + off + 8, &v2, 8);
+            if (r) continue;
+            if ((v1 & 0xFFFFFFF000000000ULL) == 0x800000000ULL &&
+                (v2 & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL &&
+                !(v1 & 0xFFF) && !(v2 & 0xFFF)) {
+                printf("FOUND: physbase=0x%llX virtbase=0x%llX at +0x%llX\n",
+                    (unsigned long long)v1, (unsigned long long)v2, (unsigned long long)off);
+                found = 1;
+            }
+            if ((v2 & 0xFFFFFFF000000000ULL) == 0x800000000ULL &&
+                (v1 & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL &&
+                !(v1 & 0xFFF) && !(v2 & 0xFFF)) {
+                printf("FOUND: physbase=0x%llX virtbase=0x%llX at +0x%llX\n",
+                    (unsigned long long)v2, (unsigned long long)v1, (unsigned long long)off);
+                found = 1;
+            }
+            /* Progress every 128KB */
+            if ((off & 0x1FFFF) == 0) printf("  scan offset: 0x%llX\n", (unsigned long long)off);
+        }
+        if (!found) printf("not found in 0x600000-0xC00000\n");
+    }
+    return 0;
+}
+KRWTEST
+clang -O2 -o /tmp/krwtest /tmp/krwtest.c 2>&1
+ldid -S/tmp/ent.plist /tmp/krwtest 2>&1
+echo "=== Running kread diagnostic ==="
+/tmp/krwtest 2>&1
+echo "krwtest exit: $?"
 
 sec "DONE8"
