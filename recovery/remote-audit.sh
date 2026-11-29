@@ -2,57 +2,40 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "DIMENTIO VERSION"
-dimentio 2>&1 | head -5
+sec "LIBKRW HEADER CHECK"
+# Check if libkrw header exists for compilation
+ls -la /var/jb/usr/include/libkrw* 2>/dev/null || echo "(no libkrw header)"
+find /var/jb/usr/include -name '*krw*' 2>/dev/null || echo "(no krw includes found)"
+find /var/jb/usr/include -name '*dimentio*' 2>/dev/null || echo "(no dimentio includes)"
 
-sec "DIMENTIO HELP"
-dimentio -h 2>&1 | head -20 || dimentio --help 2>&1 | head -20 || true
+sec "LIBKRW DEV INSTALL"
+# Install libkrw-dev for the header
+apt-get install -y libkrw-dev 2>&1 | tail -5 || echo "(install failed)"
+ls -la /var/jb/usr/include/libkrw* 2>/dev/null || echo "(still no header)"
 
-sec "TEST KREAD"
-# Try reading kernel slide or a known address
-# dimentio can read physical/virtual memory
-# First test: just see what commands it supports
-dimentio 2>&1
+sec "LIBKRW HEADER CONTENT"
+cat /var/jb/usr/include/libkrw.h 2>/dev/null | head -60 || echo "(no header)"
 
-sec "PMGR BASE READ"
-# PMGR base from DT: 0x20e000000 (physical, relative to SoC)
-# ARM-IO maps at physical base. On A9 S8000:
-# The DT reg for PMGR showed offset 0x0e000000 from arm-io parent
-# arm-io #address-cells=2 means first reg entry base = 0x0e000000, size = 0x00100000
-# Physical PMGR base = arm-io-base + 0x0e000000 = 0x20e000000
-# But we need to verify - try reading PMGR+0 to see if it looks like a clock config
+sec "LIBDIMENTIO HEADER"
+apt-get install -y libdimentio-dev 2>&1 | tail -5 || echo "(install failed)"
+cat /var/jb/usr/include/libdimentio.h 2>/dev/null | head -80 || echo "(no header)"
 
-# Try using dimentio to read physical memory
-# dimentio syntax: dimentio -r <address> <size>  or similar
-# Let's first check the binary's actual interface
-strings /var/jb/usr/bin/dimentio 2>/dev/null | grep -iE 'read|write|phys|kern|usage|addr|help' | head -20
+sec "ARCH INFO"
+uname -m
+file /var/jb/usr/bin/dimentio 2>/dev/null || true
+# Check SDK/toolchain availability
+ls /var/jb/usr/lib/clang/ 2>/dev/null || echo "(no clang lib)"
+ls /usr/lib/clang/ 2>/dev/null || echo "(no system clang)"
 
-sec "KREAD ATTEMPT"
-# dimentio typically reads/writes kernel virtual memory
-# Try reading the kernel base
-dimentio -r 0xfffffff007004000 4 2>&1 | head -5 || echo "(kread failed)"
+sec "DIMENTIO SOURCE REVIEW"
+# dimentio actually can do phys read/write internally - let's check its strings
+strings /var/jb/usr/bin/dimentio 2>/dev/null | grep -iE 'phys|kread|kwrite|read|write|kcall|MMIO|map' | head -20 || true
 
-sec "IOREG GPU PSTATE DETAIL"
-# Get the full sgx perf-states data for PLL programming
-ioreg -p IODeviceTree -l -n sgx 2>/dev/null | grep -E '"perf-states' | head -5 || true
-# Get raw hex of perf-states
-ioreg -p IODeviceTree -l -n sgx 2>/dev/null | grep -A1 '"perf-states"' | head -10 || true
+sec "KRW VIA LIBKRW TEST"
+# Let's see if we can run a tiny script using the system's built-in tools
+# Check if there's any scripting language available
+which perl ruby lua 2>/dev/null || echo "(no scripting lang)"
+# Check for any existing tools that do kernel memory access
+ls /var/jb/usr/bin/ 2>/dev/null | tr ' ' '\n' | sort | head -100
 
-sec "IOREG GPU REG"
-# GPU MMIO register base from sgx node 'reg' property
-ioreg -p IODeviceTree -l -n sgx 2>/dev/null | grep '"reg"' | head -5 || true
-
-sec "ARM-IO RANGES"
-# Get arm-io ranges to compute physical addresses
-ioreg -p IODeviceTree -l -n arm-io 2>/dev/null | grep -E '"ranges"|"reg"' | head -5 || true
-
-sec "PMGR REG DETAIL"
-# Full PMGR reg property to find GPU clock block
-ioreg -p IODeviceTree -l -n pmgr 2>/dev/null | grep '"reg"' | head -5 || true
-
-sec "GPU ACTIVE PSTATE"
-# Check current GPU frequency via IOService
-ioreg -l -c IOGPU 2>/dev/null | grep -iE 'freq|clock|state|perf' | head -10 || true
-ioreg -l -c AGXAccelerator 2>/dev/null | grep -iE 'freq|clock|state|perf' | head -10 || true
-
-sec "DONE5"
+sec "DONE6"
