@@ -71,14 +71,19 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$TS_AUTHKEY" && test -n "$SSHPASS"
-          sudo tailscale up --auth-key="$TS_AUTHKEY" --hostname="iphone-ssh-check-$GITHUB_RUN_ID" --accept-dns=false --accept-routes=false >/dev/null 2>&1
+          echo "secrets_present=yes"
+          sudo systemctl restart tailscaled
+          sleep 3
+          sudo tailscale up --auth-key="$TS_AUTHKEY" --hostname="iphone-ssh-check-$GITHUB_RUN_ID" --accept-dns=false --accept-routes=false --reset --timeout=30s
+          echo "tailnet_join=success"
           mkdir -p "$HOME/.ssh"
           chmod 700 "$HOME/.ssh"
           for attempt in $(seq 1 5); do
             if ssh-keyscan -T 8 -p 22 "$TARGET" > "$HOME/.ssh/known_hosts" 2>/dev/null && test -s "$HOME/.ssh/known_hosts"; then break; fi
             sleep 5
           done
-          test -s "$HOME/.ssh/known_hosts"
+          test -s "$HOME/.ssh/known_hosts" || { echo "ssh_port_unreachable"; exit 1; }
+          echo "ssh_port=reachable"
           chmod 600 "$HOME/.ssh/known_hosts"
           sshpass -e ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o LogLevel=ERROR "mobile@$TARGET" 'test "$(id -un)" = mobile && printf "iphone_ssh_authenticated=success\n"'
       - name: Leave tailnet
