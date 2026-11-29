@@ -2,159 +2,140 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "PHYSMEM CHECK"
-ls -la /dev/kmem /dev/mem 2>&1
-# Check for any physmem kext
-kextstat 2>/dev/null | grep -i phys
-# Check for Dopamine's krw channel
-ls -la /var/jb/var/run/ 2>/dev/null | head
-ls -la /var/run/ 2>/dev/null | head
+sec "FIND LIBJAILBREAK"
+find /var/jb /usr/lib /private/preboot -name 'libjailbreak*' -type f 2>/dev/null
+find /var/jb /usr/lib /private/preboot -name 'jbctl' -type f 2>/dev/null
+find /var/jb /usr/lib /private/preboot -name 'jailbreakd' -type f 2>/dev/null
 
-sec "DIMENTIO DETAIL"
-# Get dimentio's full help and test its read capability
-strings /var/jb/usr/bin/dimentio 2>/dev/null | grep -iE 'read|dump|usage|help|r[0-9]' | head -20
+sec "LIBJAILBREAK SYMBOLS"
+# Check the main libjailbreak for physrw/jbclient symbols
+for f in $(find /var/jb /private/preboot -name 'libjailbreak*' -type f 2>/dev/null | head -5); do
+    echo "--- $f ---"
+    ls -la "$f"
+    nm -gU "$f" 2>/dev/null | grep -iE 'physrw|jbclient|kread|kwrite|phys|primitiv' | head -20
+done
 
-sec "IOKit PHYSMAP"
+sec "JBCTL CHECK"
+which jbctl 2>/dev/null
+jbctl 2>&1 | head -20
+
+sec "BASEBIN DIR"
+# Dopamine stores BaseBin stuff in preboot
+find /private/preboot -maxdepth 5 -name 'basebin' -type d 2>/dev/null
+find /private/preboot -maxdepth 5 -name 'BaseBin' -type d 2>/dev/null
+# Also check for the dopamine basebin
+ls -la /var/jb/basebin/ 2>/dev/null | head -20
+
+sec "PHYSRW TEST"
 cd /tmp
-cat > physmap.c << 'CEOF'
+cat > physrw_test.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
+#include <dlfcn.h>
 #include <string.h>
-#include <stdlib.h>
 #include <unistd.h>
-#include <mach/mach.h>
-#include <IOKit/IOKitLib.h>
-#include <CoreFoundation/CoreFoundation.h>
-#include <sys/mman.h>
-#include <fcntl.h>
-
-// Try to map PMGR physical address via IOKit IOMemoryDescriptor
-// or via /dev/mem
 
 int main(void) {
-    printf("uid=%d\n", getuid());
+    printf("uid=%d pid=%d\n", getuid(), getpid());
     fflush(stdout);
 
-    // Method 1: /dev/mem
-    int fd = open("/dev/mem", O_RDWR);
-    printf("/dev/mem: fd=%d\n", fd);
-    if (fd >= 0) {
-        void *map = mmap(NULL, 0x1000, PROT_READ, MAP_SHARED, fd, 0x20E000000ULL);
-        printf("mmap PMGR: %p\n", map);
-        if (map != MAP_FAILED) {
-            uint32_t val;
-            memcpy(&val, map, 4);
-            printf("PMGR[0] = 0x%08X\n", val);
-        }
-        close(fd);
-    }
-
-    // Method 2: IOKit IODeviceMemory - try getting ApplePMGR's mapped memory
-    printf("\n=== IOKit ApplePMGR ===\n");
-    fflush(stdout);
-
-    // Try to find the PMGR kext's IOService and get its memory mapping
-    CFMutableDictionaryRef match;
-    io_iterator_t iter;
-    kern_return_t kr;
-
-    // Search for AppleS8000PMGR or any PMGR IOService
-    const char *classes[] = {
-        "AppleARMPMGR", "AppleS8000PMGR", "ApplePMGR",
-        "AppleARMIO", NULL
+    // Try to find and load libjailbreak
+    const char *paths[] = {
+        "/var/jb/basebin/libjailbreak.dylib",
+        "/var/jb/usr/lib/libjailbreak.dylib",
+        "/usr/lib/libjailbreak.dylib",
+        NULL
     };
-    for (int i = 0; classes[i]; i++) {
-        match = IOServiceMatching(classes[i]);
-        if (!match) continue;
-        kr = IOServiceGetMatchingServices(0, match, &iter);
-        if (kr != KERN_SUCCESS) continue;
-        io_service_t svc = IOIteratorNext(iter);
-        if (svc) {
-            io_name_t name;
-            IORegistryEntryGetName(svc, name);
-            printf("Found %s: %s\n", classes[i], name);
 
-            // Try to open a user client
-            io_connect_t conn = 0;
-            kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
-            printf("  IOServiceOpen: kr=%d conn=%u\n", kr, conn);
-
-            if (conn) {
-                // Try to map memory
-                mach_vm_address_t addr = 0;
-                mach_vm_size_t size = 0;
-                // Use IOConnectMapMemory
-                // extern kern_return_t IOConnectMapMemory64(...)
-                // Not available in headers, declare manually
-            }
-            IOObjectRelease(svc);
+    void *handle = NULL;
+    for (int i = 0; paths[i]; i++) {
+        handle = dlopen(paths[i], RTLD_NOW);
+        if (handle) {
+            printf("Loaded: %s\n", paths[i]);
+            break;
         }
-        IOObjectRelease(iter);
+        printf("dlopen(%s): %s\n", paths[i], dlerror());
     }
-
-    // Method 3: Use IODeviceMemory approach
-    // Create an IOMemoryDescriptor for physical address and map it
-    printf("\n=== Direct PMGR register access via IOKit properties ===\n");
+    if (!handle) {
+        // Try without path
+        handle = dlopen("libjailbreak.dylib", RTLD_NOW);
+        if (handle) printf("Loaded: libjailbreak.dylib (default path)\n");
+        else printf("dlopen(libjailbreak.dylib): %s\n", dlerror());
+    }
     fflush(stdout);
 
-    // Look for AppleARMPE or arm-io in IOService plane
-    match = IOServiceMatching("AppleARMIODevice");
-    kr = IOServiceGetMatchingServices(0, match, &iter);
-    if (kr == KERN_SUCCESS) {
-        io_service_t svc;
-        while ((svc = IOIteratorNext(iter))) {
-            io_name_t name;
-            IORegistryEntryGetName(svc, name);
-            if (strcmp(name, "pmgr") == 0) {
-                printf("PMGR IOService found\n");
-                // Walk up to find parent IOService provider
-                io_registry_entry_t parent;
-                kr = IORegistryEntryGetParentEntry(svc, kIOServicePlane, &parent);
-                if (kr == KERN_SUCCESS) {
-                    io_name_t pname;
-                    IORegistryEntryGetName(parent, pname);
-                    printf("PMGR parent: %s\n", pname);
-                    IOObjectRelease(parent);
-                }
-
-                // Try to get PMGR's IODeviceMemory
-                io_connect_t conn = 0;
-                kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
-                printf("PMGR IOServiceOpen: kr=%d conn=%u\n", kr, conn);
-                fflush(stdout);
-            }
-            IOObjectRelease(svc);
-        }
-        IOObjectRelease(iter);
+    if (!handle) {
+        printf("FAILED to load libjailbreak\n");
+        return 1;
     }
 
-    // Method 4: Use AppleARMPE IODeviceMemory (this is what checkra1n/palera1n use)
-    printf("\n=== AppleARMPE ===\n");
-    match = IOServiceMatching("AppleARMPE");
-    if (match) {
-        kr = IOServiceGetMatchingServices(0, match, &iter);
-        if (kr == KERN_SUCCESS) {
-            io_service_t svc = IOIteratorNext(iter);
-            if (svc) {
-                io_name_t name;
-                IORegistryEntryGetName(svc, name);
-                printf("Found: %s\n", name);
-                io_connect_t conn = 0;
-                kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
-                printf("IOServiceOpen: kr=%d conn=%u\n", kr, conn);
-                IOObjectRelease(svc);
-            }
-            IOObjectRelease(iter);
-        }
+    // List interesting symbols
+    const char *syms[] = {
+        "jbclient_root_get_physrw",
+        "jbclient_process_checkin",
+        "jbclient_get_jbroot",
+        "physread64",
+        "physwrite64",
+        "kread64",
+        "kwrite64",
+        "physread_ptr",
+        "jbclient_root_get_physrw_internal",
+        NULL
+    };
+    for (int i = 0; syms[i]; i++) {
+        void *s = dlsym(handle, syms[i]);
+        printf("  %s = %p\n", syms[i], s);
+    }
+    fflush(stdout);
+
+    // Try jbclient_process_checkin first (may be needed to init)
+    int (*checkin)(void) = dlsym(handle, "jbclient_process_checkin");
+    if (checkin) {
+        printf("Calling jbclient_process_checkin...\n");
+        fflush(stdout);
+        int rc = checkin();
+        printf("  checkin returned: %d\n", rc);
+        fflush(stdout);
     }
 
-    printf("\nDONE\n");
+    // Try jbclient_root_get_physrw
+    int (*get_physrw)(void) = dlsym(handle, "jbclient_root_get_physrw");
+    if (get_physrw) {
+        printf("Calling jbclient_root_get_physrw...\n");
+        fflush(stdout);
+        int rc = get_physrw();
+        printf("  physrw returned: %d\n", rc);
+        fflush(stdout);
+    }
+
+    // After physrw init, try physread64
+    uint64_t (*pr64)(uint64_t) = dlsym(handle, "physread64");
+    if (pr64) {
+        printf("Calling physread64(0x20E000000)...\n");
+        fflush(stdout);
+        uint64_t val = pr64(0x20E000000ULL);
+        printf("  PMGR[0] = 0x%016llX\n", (unsigned long long)val);
+        fflush(stdout);
+    }
+
+    // Try kread64 too
+    uint64_t (*kr64)(uint64_t) = dlsym(handle, "kread64");
+    if (kr64) {
+        printf("Calling kread64(kbase=0xFFFFFFF01A35C000)...\n");
+        fflush(stdout);
+        uint64_t val = kr64(0xFFFFFFF01A35C000ULL);
+        printf("  kbase[0] = 0x%016llX\n", (unsigned long long)val);
+        fflush(stdout);
+    }
+
+    printf("DONE\n");
     return 0;
 }
 CEOF
 
-clang -o /tmp/physmap /tmp/physmap.c -framework IOKit -framework CoreFoundation -arch arm64 2>&1
-echo "rc=$?"
+clang -o /tmp/physrw_test /tmp/physrw_test.c -arch arm64 2>&1
+echo "compile rc=$?"
+
 cat > /tmp/ent.plist << 'EEOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -173,14 +154,13 @@ cat > /tmp/ent.plist << 'EEOF'
     <key>com.apple.security.exception.iokit-user-client-class</key>
     <array>
         <string>IOSurfaceRootUserClient</string>
-        <string>AppleARMPEUserClient</string>
     </array>
 </dict>
 </plist>
 EEOF
-ldid -S/tmp/ent.plist /tmp/physmap 2>&1
+ldid -S/tmp/ent.plist /tmp/physrw_test 2>&1
 echo "run:"
-timeout 15 /tmp/physmap 2>&1
+timeout 15 /tmp/physrw_test 2>&1
 echo "exit: $?"
 
-sec "DONE28"
+sec "DONE29"
