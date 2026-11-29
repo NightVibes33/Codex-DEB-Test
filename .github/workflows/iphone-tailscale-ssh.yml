@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Locate recoverable jailbreak packages and backups
+      - name: Assess dependencies of saved UI tweaks
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -42,29 +42,28 @@ jobs:
             printf '%s\n' "$SSHPASS"
             cat <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          echo '=== DATABASE PATHS ==='
-          dpkg --print-architecture
-          for p in /var/jb/Library/dpkg/status /var/jb/var/lib/dpkg/status /var/lib/dpkg/status; do
+          echo '=== RESTORE PLAN ==='
+          set -eu
+          test "$(id -u)" = 0
+          saved=/var/mobile/Media/Erika/SavedPackages
+          backup=/var/mobile/Media/tweak-recovery-before-restore
+          mkdir -p "$backup"
+          cp -p /var/jb/Library/dpkg/status "$backup/status"
+          dpkg-query -W > "$backup/packages.txt"
+          for p in "$saved/com.ryannair05.cylinder_v1.1.2_iphoneos-arm64.deb" "$saved/com.cydiageek.chargingbanner_v1.0.0_iphoneos-arm64.deb" "$saved/com.dave1482.powerapp_v7.0_iphoneos-arm64.deb"; do
             [ -f "$p" ] || continue
-            ls -l "$p"
-            printf 'installed='; grep -c '^Status: install ok installed$' "$p"
+            echo "=== $(basename "$p") ==="
+            dpkg-deb -f "$p" Package Version Architecture Depends
+            test "$(dpkg-deb -f "$p" Architecture)" = iphoneos-arm64 || continue
+            if apt-get -s --no-remove install "$p" > "$backup/plan.txt" 2>&1; then
+              grep -E '^(Inst|Conf|Remv)|newly installed' "$backup/plan.txt" || true
+              if grep -q '^Remv ' "$backup/plan.txt"; then echo 'restore_skipped_removal'; continue; fi
+              echo 'restore_plan=available'
+            else
+              tail -n 12 "$backup/plan.txt"
+              echo 'restore_plan=blocked'
+            fi
           done
-          echo '=== CURRENT TWEAK PACKAGES ==='
-          dpkg-query -W -f='${Package}\t${Section}\t${db:Status-Abbrev}\n' | grep -Ei 'tweak|theme|utility|utilities|ellekit|preferenceloader' | head -n 80
-          echo '=== PREBOOT INVENTORY ==='
-          for p in /private/preboot/*/dopamine* /private/preboot/*/jb-*; do
-            [ -d "$p" ] || continue
-            echo "bootstrap=$(basename "$p")"
-            find "$p" -maxdepth 5 -type f \( -name status -o -name status-old -o -name '*.deb' \) 2>/dev/null | sed -E 's@^/private/preboot/[^/]+/@preboot/@' | head -n 60
-          done
-          echo '=== RECOVERY FILES ==='
-          for p in /var/mobile/Media /var/mobile/Documents /var/jb/var/backups /var/jb/var/cache/apt/archives /var/jb/Library/dpkg /var/jb/var/log /var/backups; do
-            [ -d "$p" ] || continue
-            find "$p" -maxdepth 3 -type f \( -name '*.deb' -o -iname '*dpkg*status*' -o -name status-old -o -iname '*tweak*backup*' -o -iname '*package*list*' -o -iname '*package*backup*' -o -iname '*history.log*' -o -name 'dpkg.log*' -o -iname '*batchomatic*' -o -iname '*iama*' \) 2>/dev/null | head -n 80
-          done
-          echo '=== TWEAK LOADER ==='
-          dpkg-query -W ellekit
-          find /var/jb/usr/lib/TweakInject -maxdepth 1 -type f 2>/dev/null | wc -l
           echo '=== END ==='
           REMOTE
           } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
