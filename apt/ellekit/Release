@@ -6,19 +6,19 @@ Components: main
 Version: 1.0
 Architectures: iphoneos-arm64
 Description: Independent mirror of unchanged ElleKit 1.1.3
-Date: Sun, 29 Nov 2026 05:35:44 GMT
+Date: Sun, 29 Nov 2026 05:51:35 GMT
 MD5Sum:
- 9b7cbb85c96fa2807b1a3166a0987aa0 765 Packages
- 57a2c5139733fa449763c89100802ca1 483 Packages.gz
- 5616f268c167fdae9b74d130bf332730 548 Packages.bz2
- 7c2194db1064699280cedc87f7643173 548 Packages.xz
+ 25234a07d34a75dbd71874b42b055f1d 853 Packages
+ 3182ac8a5c9530a70ae68827b656560c 538 Packages.gz
+ 53cfa14edc8f606dfb04ae63fd28e035 598 Packages.bz2
+ f650087d726ecfb1fbcac24d382e0319 604 Packages.xz
 SHA1:
- 2bff94428b0279e9fb709291b5fe90ed7028ea1f 765 Packages
- 9308dc087568e7a71ccf3d4b1dbbe710a580e8e0 483 Packages.gz
- 69bb5862d4622d26c04b72f6a80060a0e5f2b0ea 548 Packages.bz2
- c884fe9227b7fa85761d9951a6ff81b3eb077bd1 548 Packages.xz
+ c6abbb4beb0d1f6745c31ab4da5e5914bdd26f1f 853 Packages
+ a77dc22bc01fbde1e0c246984f7e719ead134f55 538 Packages.gz
+ fc42153793e92cdeedf91ad42426468334b01783 598 Packages.bz2
+ ead4531f2362ad536a6796eb8fbfe64dd94e4f7d 604 Packages.xz
 SHA256:
- 1fac00d42cf04856821d3bee3d5595904ba3ec8c019921b3ca0c2a11565e17cd 765 Packages
- 92529138bead8cb3d2d156ddbbefa504bcaf63dd353235294b2eba61cbf4269d 483 Packages.gz
- 28bd4618b403b80fec58513f96afe9285e3309a3fc00b63d1eb3a14a217db449 548 Packages.bz2
- c6f0de332da93cdbb949c9d6bde589219a04418fa3a4152e9bceccc8fdf479fc 548 Packages.xz
+ 5a079a75eda1bf804cbbcc56858c0d01c56788fa7cc4a4e872e055049e40aa82 853 Packages
+ a3fca92cf3a20d1632ec3789da8129615e92593a3407c3adabb3848d8738756e 538 Packages.gz
+ 654e1d6fa3688f3fede5491d7c027ae919ea0f4dad6dfa0078b1d0dc7b3d3e53 598 Packages.bz2
+ 7fe179eac942f1eee53b11e1986f902ae8f368702299a42b7407352d20db37c5 604 Packages.xz

@@ -11,7 +11,7 @@ Section: Tweak Injection
 Priority: optional
 Icon: https://ellekit.space/logos/logo.png
 Description: ElleKit tweak injection libraries and loader
-Filename: ./debs/ellekit_1.1.3_iphoneos-arm64.deb
+Filename: https://github.com/NightVibes33/Codex-DEB-Test/releases/download/ellekit-1.1.3-rootless-mirror/ellekit_1.1.3_iphoneos-arm64.deb
 Size: 352628
 MD5sum: 600b4ddef6bd75c95ae868a7fed95c24
 SHA1: 7559bc0b8107dec16f3ed702bb5aa467a42f0552
