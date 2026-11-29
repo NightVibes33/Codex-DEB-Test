@@ -37,7 +37,6 @@ audit() {
 backup() {
     [ "$(id -u)" = 0 ] || { echo 'Run backup as root locally.'; exit 1; }
     mkdir -p "$RECOVERY"
-    chmod 0700 "$RECOVERY"
     SNAP=$(mktemp -d "$RECOVERY/snapshot.XXXXXX")
     chmod 0700 "$SNAP"
     dpkg-query -W -f='${Package}\t${Version}\t${Status}\n' > "$SNAP/packages.tsv"
@@ -69,8 +68,10 @@ install_one() {
     trap 'rm -f "$plan"' EXIT HUP INT TERM
     apt-get -s --no-remove install "$pkg" > "$plan" 2>&1 || { cat "$plan"; exit 1; }
     cat "$plan"
-    if grep -Eq '^Remv |^Inst (openssh[^ ]*|ellekit|dpkg|apt[^ ]*|libc6|firmware|procursus[^ ]*)( |:)|^Inst .* \\[' "$plan"; then
+    if grep -Eq '^Remv |^Inst (openssh[^ ]*|ellekit|dpkg|apt[^ ]*|libc6|firmware|procursus[^ ]*)( |:)|^Inst [^ ]+ [[]' "$plan"; then
         echo 'Plan changes an existing or protected package; stopping.'; exit 1
+    else
+        [ "$?" -eq 1 ] || { echo 'Cannot validate plan; stopping.'; exit 1; }
     fi
     printf 'Create backup and install this package? [y/N] '
     read -r answer
