@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Verify installed Claude launcher and obtain ElleKit package
+      - name: Diagnose current package state and TrollStore launch
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,25 +38,47 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          echo '=== CLAUDE LAUNCH CHECK ==='
-          sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'REMOTE'
-          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          uicache -l 2>/dev/null | grep -F 'com.anthropic.claude-code' | head -n 2 || true
-          if command -v uiopen >/dev/null; then
-            uiopen -b com.anthropic.claude-code 2>&1 || true
-            sleep 5
-            ps ax -o pid,comm 2>/dev/null | grep -F '/ClaudeCode.app/ClaudeCode' | grep -v grep || true
-          fi
+          {
+            printf '%s\n' "$SSHPASS"
+            cat <<'REMOTE'
+          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
+          echo '=== PACKAGE AND TWEAK STATE ==='
+          dpkg-query -W ellekit com.anthropic.claude-code 2>&1
+          dpkg-query -s ellekit 2>/dev/null | grep -E '^(Status|Version):'
+          printf 'installed_packages='; grep -c '^Status: install ok installed$' /var/jb/var/lib/dpkg/status
+          for p in /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries /var/jb/Applications; do
+            ls -ld "$p" 2>/dev/null || continue
+            printf 'file_count='; find "$p/" -maxdepth 1 \( -name '*.app' -o -name '*.dylib' \) 2>/dev/null | wc -l
+          done
+          echo '=== INSTALLED LOADER FILES ==='
+          dpkg-query -L ellekit 2>/dev/null | grep -E 'TweakLoader|TweakInject|libellekit|libsubstrate|CydiaSubstrate' | head -n 20
+          echo '=== PACKAGE BACKUPS ==='
+          for p in /var/jb/var/lib/dpkg/status-old /var/jb/var/backups/dpkg.status* /var/backups/dpkg.status* /var/mobile/Media/jailbreak-package-recovery-*/status; do
+            [ -f "$p" ] || continue
+            printf '%s ' "$(basename "$p")"
+            case "$p" in *.gz) gzip -dc "$p" | grep -c '^Status: install ok installed$';; *) grep -c '^Status: install ok installed$' "$p";; esac
+          done
+          echo '=== OLD BOOTSTRAPS ==='
+          for p in /private/preboot/*/dopamine*/procursus; do
+            [ -d "$p" ] || continue
+            if [ "$p" -ef /var/jb ]; then echo active_bootstrap; else echo inactive_bootstrap; fi
+            [ ! -f "$p/var/lib/dpkg/status" ] || grep -c '^Status: install ok installed$' "$p/var/lib/dpkg/status"
+          done
+          echo '=== TROLLSTORE ==='
+          uicache -l 2>/dev/null | grep -Ei 'TrollStore' | sed -E 's@ : .*@ : registered@' | head -n 5
+          for p in /var/containers/Bundle/Application/*/TrollStore.app /var/jb/Applications/TrollStore.app /Applications/TrollStore.app; do
+            [ -f "$p/Info.plist" ] || continue
+            echo 'trollstore_bundle=present'
+            ls -l "$p/TrollStore" "$p/Info.plist" "$p/trollstorehelper" 2>/dev/null | sed -E 's@/[^ ]*/TrollStore.app/@TrollStore.app/@g'
+            if command -v plutil >/dev/null; then plutil -lint "$p/Info.plist" 2>&1 | sed -E 's@/[^ ]*/TrollStore.app/@TrollStore.app/@g'; fi
+          done
+          echo '=== CRASH REPORT SUMMARY ==='
+          for f in $(find /var/mobile/Library/Logs/CrashReporter -maxdepth 2 -type f \( -iname 'TrollStore*.ips' -o -iname 'NewTerm*.ips' \) 2>/dev/null | sort | tail -n 4); do
+            echo "$(basename "$f")"
+            grep -E '"(exception|termination|faultingThread|namespace|reason|indicator|asi)"' "$f" | cut -c1-250 | head -n 12
+          done
+          echo '=== CLI PATH ==='
+          ls -l /var/jb/usr/local/bin/claude /var/jb/usr/local/bin/claude-auth
+          echo '=== END ==='
           REMOTE
-          echo '=== ELLEKIT DOWNLOAD ==='
-          curl --fail --location --retry 2 --max-time 60 'https://apt.autotouch.net/debs/iphoneos-arm64/ellekit_1.1.3_iphoneos-arm64.deb' -o ellekit.deb
-          echo 'b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b  ellekit.deb' | sha256sum -c -
-          test "$(dpkg-deb -f ellekit.deb Package)" = ellekit
-          test "$(dpkg-deb -f ellekit.deb Architecture)" = iphoneos-arm64
-          test "$(dpkg-deb -f ellekit.deb Version)" = 1.1.3
-          echo 'ellekit_package_verified=yes'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ellekit-verified-rootless
-          path: ellekit.deb
-          if-no-files-found: error
+          } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
