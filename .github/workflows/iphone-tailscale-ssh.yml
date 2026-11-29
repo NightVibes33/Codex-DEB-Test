@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Inspect jailbreak state (read only)
+      - name: Repair missing ElleKit package safely
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -42,29 +42,40 @@ jobs:
             printf '%s\n' "$SSHPASS"
             cat <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          echo '=== PACKAGE INVENTORY ==='
-          grep -c '^Status: install ok installed$' /var/jb/var/lib/dpkg/status
-          dpkg-query -W -f='${Package} ${db:Status-Abbrev} ${Version}\n' 2>/dev/null | grep -Ei 'ellekit|substrate|substitute|libhooker|sileo|zebra|preferenceloader|tweak|dopamine|^apt |^dpkg |openssh' || true
-          echo '=== BOOTSTRAP CANDIDATES ==='
-          for p in /private/preboot/*/dopamine*/procursus /private/preboot/*/jb-*/procursus; do
-            [ -d "$p" ] || continue
-            if [ "$p" -ef /var/jb ]; then echo 'active=yes'; else echo 'active=no'; fi
-            if [ -f "$p/var/lib/dpkg/status" ]; then
-              printf 'packages='; grep -c '^Status: install ok installed$' "$p/var/lib/dpkg/status"
-            else echo 'package_database=missing'; fi
-            for t in "$p/usr/lib/TweakInject" "$p/Library/MobileSubstrate/DynamicLibraries" "$p/Applications"; do
-              [ -d "$t" ] || continue
-              printf '%s count=' "$(basename "$t")"; find "$t" -maxdepth 1 \( -name '*.dylib' -o -name '*.app' \) | wc -l
-            done
-          done
-          echo '=== PACKAGE LOG EVIDENCE ==='
-          for f in /var/jb/var/log/apt/history.log /var/jb/var/log/apt/history.log.1 /var/jb/var/log/dpkg.log /var/jb/var/log/dpkg.log.1; do
-            [ -f "$f" ] || continue
-            echo "log=$(basename "$f")"
-            grep -Ei 'Start-Date:|End-Date:| (install|remove|purge|upgrade) (ellekit|.*substrate|.*sileo|.*zebra|.*preferenceloader)|^(Install|Remove|Purge):.*(ellekit|substrate|preferenceloader)' "$f" | tail -n 30 | cut -c1-250
-          done
-          echo '=== LOADER FILES ==='
-          find /var/jb/usr/lib /var/jb/Library /var/jb/basebin -maxdepth 3 \( -iname '*ellekit*' -o -iname '*substrate*' -o -iname '*tweakinject*' \) -print 2>/dev/null | head -n 40
-          echo '=== END ==='
+          set -eu
+          test "$(id -u)" = 0
+          test -f /var/jb/.installed_dopamine
+          test -f /var/jb/var/lib/dpkg/status
+          echo '=== PACKAGE PREFLIGHT ==='
+          dpkg --audit
+          apt-cache policy ellekit
+          echo '=== AVAILABLE PACKAGE SOURCES ==='
+          apt-cache policy ellekit | grep -E 'https?://|Candidate:' || true
+          echo '=== BACK UP PACKAGE STATE ==='
+          backup="/var/mobile/Media/jailbreak-package-recovery-$(date +%Y%m%d-%H%M%S)"
+          mkdir -p "$backup"
+          chmod 700 "$backup"
+          cp -p /var/jb/var/lib/dpkg/status "$backup/status"
+          dpkg-query -W > "$backup/packages.txt"
+          echo 'package_state_backup=success'
+          echo '=== REFRESH PACKAGE INDEX ==='
+          apt-get update 2>&1 | tail -n 45
+          echo '=== OFFICIAL ELLEKIT CANDIDATE ==='
+          apt-cache policy ellekit
+          apt-cache policy ellekit | grep -F 'ellekit.space' >/dev/null || { echo 'Official ElleKit source not confirmed; stopping without installation'; exit 2; }
+          candidate="$(apt-cache policy ellekit | sed -n 's/^[[:space:]]*Candidate: //p')"
+          test -n "$candidate" && test "$candidate" != '(none)'
+          echo '=== SIMULATE REPAIR ==='
+          simulation="$(apt-get -s --no-remove install "ellekit=$candidate" 2>&1)" || { printf '%s\n' "$simulation"; exit 3; }
+          printf '%s\n' "$simulation" | tail -n 55
+          if printf '%s\n' "$simulation" | grep -Eq '^Remv |^Purg '; then echo 'Refusing package removal'; exit 4; fi
+          echo '=== INSTALL ELLEKIT ==='
+          DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install "ellekit=$candidate"
+          echo '=== VERIFY ==='
+          dpkg-query -W -f='${Package} ${Version} ${Status}\n' ellekit
+          dpkg -L ellekit | grep -Ei 'tweakinject|ellekit|substrate' | head -n 40 || true
+          ls -ld /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries 2>/dev/null || true
+          dpkg --audit
+          echo 'repair_package_install=success'
           REMOTE
           } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
