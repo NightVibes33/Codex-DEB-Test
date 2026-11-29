@@ -28,7 +28,12 @@ jobs:
           echo 'sileo_required_release_fields=verified'
           curl -fsSL --retry 2 --max-time 20 "$base/debs/ellekit_1.1.3_iphoneos-arm64.deb" -o ellekit.deb
           echo 'b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b  ellekit.deb' | sha256sum -c -
-          dpkg-deb -f ellekit.deb Package Version Architecture
+          filename=$(sed -n 's/^Filename: //p' Packages)
+          test "$filename" = "https://github.com/NightVibes33/Codex-DEB-Test/releases/download/ellekit-1.1.3-rootless-mirror/ellekit_1.1.3_iphoneos-arm64.deb"
+          curl -fsSL --retry 2 --max-time 30 "$filename" -o sileo-download.deb
+          cmp ellekit.deb sileo-download.deb
+          echo "sileo_index_download_url=verified"
+          dpkg-deb -f sileo-download.deb Package Version Architecture
           python3 - <<'PY'
           import gzip,bz2,lzma,hashlib
           from pathlib import Path
