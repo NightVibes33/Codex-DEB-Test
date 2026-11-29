@@ -1,79 +1,49 @@
 export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-# READ-ONLY audit. Makes no changes to the device.
+# Audit pass 2. Read-only except: downloads candidate .debs (no install) into a private folder.
 set +e
 sec() { echo; echo "######## $* ########"; }
 JB=/var/jb
-CR=/var/mobile/Library/Logs/CrashReporter
-sec IDENTITY
-id; uname -a; sw_vers 2>/dev/null; ls -ld /var/jb; readlink /var/jb; date
-sec DPKG LIST
-dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\t${Name}\n' | sort
-sec DPKG AUDIT
-dpkg --audit
-sec APT SOURCES
-for f in $JB/etc/apt/sources.list.d/* $JB/etc/apt/sources.list; do [ -f "$f" ] && { echo "--- $f"; cat "$f"; }; done
-ls -la $JB/etc/apt/trusted.gpg.d/ 2>/dev/null
-ls -la $JB/var/lib/apt/lists/ 2>/dev/null | head -60
-sec SAVED DEBS
-for d in /var/mobile/Media/Erika/SavedPackages/*.deb; do printf '%s | ' "${d##*/}"; dpkg-deb -f "$d" Package Version Depends 2>/dev/null | tr '\n' ' '; echo; done
-sec APT ARCHIVES
-ls -la $JB/var/cache/apt/archives/ 2>/dev/null
-sec TWEAKINJECT
-ls -la $JB/usr/lib/TweakInject/ 2>/dev/null
-ls -la $JB/Library/MobileSubstrate/DynamicLibraries 2>/dev/null | head -5
-sec PREFERENCELOADER BUNDLES
-ls $JB/Library/PreferenceLoader/Preferences/ $JB/Library/PreferenceBundles/ 2>/dev/null
-sec RECOVERY BACKUP DIR
-ls -la /var/mobile/Media/tweak-recovery-before-restore/ 2>/dev/null
-sec CRASH REPORT INDEX
-ls -lt $CR 2>/dev/null | head -60
-sec SPRINGBOARD REPORTS MENTIONING CIRCLEAPPS
-for f in $(ls -t $CR/SpringBoard* $CR/Retired/SpringBoard* 2>/dev/null | head -40); do
-  n=$(grep -c -i circleapps "$f" 2>/dev/null); echo "$n $f"
+sec APT CONFIG
+ls -la $JB/etc/apt/apt.conf.d/ $JB/etc/apt/auth.conf.d/ 2>/dev/null
+for f in $JB/etc/apt/apt.conf.d/*; do echo "--- $f"; cat "$f"; done
+sec BIGBOSS RELEASE
+cat $JB/var/lib/apt/lists/apt.thebigboss.org_repofiles_cydia_dists_stable_Release
+sec REPO STANZAS
+for spec in "apt.thebigboss.org_repofiles_cydia_dists_stable_main_binary-iphoneos-arm64_Packages:preferenceloader com.opa334.altlist com.opa334.choicy com.tigisoftware.filza com.opa334.libsandy com.cydiageek.downloadpercent com.tigisoftware.appdatamanager" "havoc.app_._Packages:com.sugiuta.circleapps15 com.opa334.trollstorehelper com.opa334.cranelite com.spark.libsparkapplist com.hoangdus.speedster com.nahtedetihw.airpodscompanion me.tomt000.stageduo" "repo.chariz.com_._Packages:ws.hbang.common com.spark.snowboard"; do
+  file=$JB/var/lib/apt/lists/${spec%%:*}
+  for p in ${spec#*:}; do
+    echo "== $p ($file)"
+    awk -v P="$p" 'BEGIN{RS="";FS="\n"} { for(i=1;i<=NF;i++) if($i=="Package: " P){ for(j=1;j<=NF;j++) if($j ~ /^(Package|Version|Architecture|Maintainer|Author|Depends|Filename|SHA256|Tag|Depiction|Section|Size|Conflicts|Pre-Depends):/) print $j; print "--"; } }' "$file" | head -40
+  done
 done
-latest=$(for f in $(ls -t $CR/SpringBoard* $CR/Retired/SpringBoard* 2>/dev/null); do grep -qi circleapps "$f" && { echo "$f"; break; }; done)
-if [ -n "$latest" ]; then
-  echo "=== LATEST CIRCLEAPPS-RELATED: $latest"
-  head -c 2500 "$latest"; echo
-  echo "--- exception/termination"
-  grep -E -i '"exception"|"termination"|"type"|"signal"|"codes"|"subtype"|abort|faultingThread|asi' "$latest" | head -40
-  echo "--- frames referencing tweak images"
-  grep -n -i -E 'circleapps|"imageIndex"|"symbol"' "$latest" | head -150
-  echo "--- usedImages (names)"
-  grep -o -E '"name" *: *"[^"]+"' "$latest" | sort -u | head -200
-  echo "--- legacy text format excerpt"
-  grep -n -E -i -A40 'Thread [0-9]+ Crashed|Last Exception Backtrace' "$latest" | head -120
-fi
-sec MOST RECENT SPRINGBOARD REPORT HEAD
-r=$(ls -t $CR/SpringBoard* 2>/dev/null | head -1); [ -n "$r" ] && { echo "$r"; head -c 3000 "$r"; echo; grep -n -i -E -A30 'Last Exception Backtrace|Thread [0-9]+ Crashed|"exception"' "$r" | head -80; }
-sec CIRCLEAPPS PREFS
-ls -la /var/mobile/Library/Preferences/ 2>/dev/null | grep -i -E 'circle|sugiuta'
-for p in /var/mobile/Library/Preferences/*ircle*.plist /var/mobile/Library/Preferences/com.sugiuta*.plist; do [ -f "$p" ] && { echo "--- $p"; plutil -p "$p" 2>/dev/null || plutil "$p" 2>/dev/null || cat "$p" | head -c 2000; }; done
-dpkg-deb -c /var/mobile/Media/Erika/SavedPackages/com.sugiuta.circleapps15_v1.0.2_iphoneos-arm64.deb 2>/dev/null
-dpkg-deb -I /var/mobile/Media/Erika/SavedPackages/com.sugiuta.circleapps15_v1.0.2_iphoneos-arm64.deb 2>/dev/null
-sec TROLLSTORE
-for a in /var/containers/Bundle/Application/*/TrollStore*.app; do
-  [ -d "$a" ] || continue
-  echo "--- $a"; ls -la "$a" | head -60; ls -la "$(dirname "$a")"
-  plutil -p "$a/Info.plist" 2>/dev/null | head -80
-  ldid -e "$a/TrollStore" 2>/dev/null | head -80
-  ldid -e "$a/trollstorehelper" 2>/dev/null | head -20
-  file "$a/TrollStore" "$a/trollstorehelper" 2>/dev/null
+sec DOWNLOAD TEST
+D=/var/mobile/Media/recovery-downloads; mkdir -p $D; chown _apt $D 2>/dev/null; cd $D
+for p in ws.hbang.common com.opa334.trollstorehelper com.spark.snowboard com.spark.libsparkapplist com.opa334.cranelite com.hoangdus.speedster com.nahtedetihw.airpodscompanion me.tomt000.stageduo com.cydiageek.downloadpercent com.opa334.libsandy com.tigisoftware.filza com.tigisoftware.appdatamanager com.sugiuta.circleapps15; do
+  echo "== $p"; apt-get download -o Acquire::Retries=0 "$p" 2>&1 | tail -2
 done
-ls -la /var/mobile/Media/TrollStore-Info-before-url-rollback.plist
-for t in $(ls -t $CR/TrollStore* $CR/trollstore* 2>/dev/null | head -3); do echo "--- $t"; head -c 2500 "$t"; echo; done
-apt-cache search -n trollstore 2>/dev/null
-ls /var/containers/Bundle/Application/*/ 2>/dev/null | grep -E '\.app$' | sort | head -120
-sec CLAUDE CODE APP
-ls -la $JB/Applications/ClaudeCode.app/ 2>/dev/null
-plutil -p $JB/Applications/ClaudeCode.app/Info.plist 2>/dev/null
-file $JB/Applications/ClaudeCode.app/* /var/mobile/Media/ClaudeCode-launcher-original 2>/dev/null
-dpkg -L com.anthropic.claude-code 2>/dev/null | head -80
-command -v claude claude-auth node; node --version 2>/dev/null
-for f in $(command -v claude) $(command -v claude-auth); do echo "--- $f"; head -c 1500 "$f"; echo; done
-ls $JB/Applications/ | head -80
-sec APT CANDIDATES
-for p in com.opa334.altlist ws.hbang.common preferenceloader ellekit com.opa334.cranelite com.opa334.libsandy com.opa334.choicy com.spark.snowboard com.spark.libsparkapplist com.rpetrich.rocketbootstrap net.limneos.libbulletin com.cydiageek.downloadpercent com.michaelmelita1.interactivesiri com.michaelmelita1.little16 com.hoangdus.speedster com.nahtedetihw.airpodscompanion me.tomt000.stageduo com.tigisoftware.filza com.tigisoftware.appdatamanager com.ps.polyfills com.ps.polyfillsregexp com.ps.gboardall com.icraze.keepmyjb com.0xkuj.3dappversionspoofer com.cureux.cc26 com.sugiuta.circleapps15 com.opa334.trollstorehelper; do
-  echo "== $p"; apt-cache policy "$p" 2>/dev/null | head -6
-done
+ls -la $D; for f in $D/*.deb; do sha256sum "$f"; done
+sec TROLLSTORE DETAIL
+A=$(ls -d /var/containers/Bundle/Application/*/TrollStore.app | head -1)
+for p in "$A/Info.plist" /var/mobile/Media/TrollStore-Info-before-url-rollback.plist; do echo "--- $p"; sha256sum "$p"; plutil -p "$p" 2>/dev/null || cat "$p"; done
+echo "=== B64 TrollStore binary"; gzip -c "$A/TrollStore" | base64 | tr -d '\n'; echo
+echo "=== B64 current Info.plist"; base64 < "$A/Info.plist" | tr -d '\n'; echo
+echo "=== B64 backup Info.plist"; base64 < /var/mobile/Media/TrollStore-Info-before-url-rollback.plist | tr -d '\n'; echo
+ls -la /var/mobile/Media/ | grep -i -E 'troll|claude|info'
+sec NEWTERM AND SHELL
+grep -E '^(mobile|root):' $JB/etc/passwd /etc/passwd 2>/dev/null
+ls -la /var/mobile/ | grep -E '^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\.'
+for f in /var/mobile/.zshrc /var/mobile/.zprofile /var/mobile/.bashrc /var/mobile/.bash_profile /var/mobile/.profile $JB/etc/zshrc $JB/etc/zprofile $JB/etc/profile; do [ -f "$f" ] && { echo "--- $f"; cat "$f" | head -40; }; done
+plutil -p $JB/Applications/NewTerm.app/Info.plist 2>/dev/null | head -80
+sec CLAUDE CODE DETAIL
+plutil -p $JB/Applications/ClaudeCode.app/Info.plist
+cat $JB/Applications/ClaudeCode.app/launcher.m; echo; cat $JB/Applications/ClaudeCode.app/launcher.c; echo
+cat $JB/Applications/ClaudeCode.app/entitlements.xml
+ls -la /var/mobile/Media/ClaudeCode-launcher-original*; file /var/mobile/Media/ClaudeCode-launcher-original* 2>/dev/null
+strings $JB/Applications/ClaudeCode.app/ClaudeCode 2>/dev/null | grep -i -E 'newterm|pasteboard|claude|open|/var' | head -40
+cat $JB/usr/local/bin/claude; echo; cat $JB/usr/local/bin/claude-auth | head -60
+sec INJECTION CHECK
+ls $JB/usr/bin | grep -E '^(lsof|vmmap|frida|cycript)$'
+SB=$(pgrep -x SpringBoard); echo "SpringBoard pid $SB"; ps -o pid,lstart,command -p $SB
+command -v lsof >/dev/null && lsof -p $SB 2>/dev/null | grep -E 'TweakInject|ellekit|libhooker|substrate' | awk '{print $NF}' | sort -u
+ls -la $JB/usr/lib/ellekit* $JB/usr/lib/libellekit* $JB/usr/lib/libsubstrate* $JB/usr/lib/TweakLoader* $JB/basebin 2>/dev/null | head
 sec END
