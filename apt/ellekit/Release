@@ -1,6 +1,8 @@
 Origin: ElleKit Rootless Mirror
 Label: ElleKit Rootless Mirror
 Suite: stable
+Codename: ios
+Components: main
 Version: 1.0
 Architectures: iphoneos-arm64
 Description: Independent mirror of unchanged ElleKit 1.1.3
