@@ -22,9 +22,9 @@ jobs:
           set -euo pipefail
           mkdir -p apt/ellekit/debs
           cd apt/ellekit
-          gh release download ellekit-1.1.3-rootless-mirror --pattern '*.deb' --dir debs
-          gh release download ellekit-1.1.3-rootless-mirror --pattern LICENSE.txt
-          gh release download ellekit-1.1.3-rootless-mirror --pattern SHA256SUMS
+          gh release download ellekit-1.1.3-rootless-mirror --pattern '*.deb' --dir debs --clobber
+          gh release download ellekit-1.1.3-rootless-mirror --pattern LICENSE.txt --clobber
+          gh release download ellekit-1.1.3-rootless-mirror --pattern SHA256SUMS --clobber
           pkg=debs/ellekit_1.1.3_iphoneos-arm64.deb
           echo "b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b  $pkg" | sha256sum -c -
           dpkg-deb -f "$pkg"
@@ -34,10 +34,10 @@ jobs:
           p=Path('debs/ellekit_1.1.3_iphoneos-arm64.deb')
           data=p.read_bytes()
           control=subprocess.check_output(['dpkg-deb','-f',str(p)],text=True).rstrip()
-          index=(control+'\nFilename: ./'+str(p)+'\nSize: '+str(len(data))+'\nMD5sum: '+hashlib.md5(data).hexdigest()+'\nSHA1: '+hashlib.sha1(data).hexdigest()+'\nSHA256: '+hashlib.sha256(data).hexdigest()+'\n\n').encode()
+          index=(control+'\nFilename: https://github.com/NightVibes33/Codex-DEB-Test/releases/download/ellekit-1.1.3-rootless-mirror/'+p.name+'\nSize: '+str(len(data))+'\nMD5sum: '+hashlib.md5(data).hexdigest()+'\nSHA1: '+hashlib.sha1(data).hexdigest()+'\nSHA256: '+hashlib.sha256(data).hexdigest()+'\n\n').encode()
           files={'Packages':index,'Packages.gz':gzip.compress(index,mtime=0),'Packages.bz2':bz2.compress(index),'Packages.xz':lzma.compress(index)}
           for name, contents in files.items(): Path(name).write_bytes(contents)
-          release=['Origin: ElleKit Rootless Mirror','Label: ElleKit Rootless Mirror','Suite: stable','Version: 1.0','Architectures: iphoneos-arm64','Description: Independent mirror of unchanged ElleKit 1.1.3','Date: '+email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc),usegmt=True)]
+          release=['Origin: ElleKit Rootless Mirror','Label: ElleKit Rootless Mirror','Suite: stable','Codename: ios','Components: main','Version: 1.0','Architectures: iphoneos-arm64','Description: Independent mirror of unchanged ElleKit 1.1.3','Date: '+email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc),usegmt=True)]
           for label,fn in [('MD5Sum',hashlib.md5),('SHA1',hashlib.sha1),('SHA256',hashlib.sha256)]:
               release.append(label+':')
               for name,contents in files.items(): release.append(' '+fn(contents).hexdigest()+' '+str(len(contents))+' '+name)
