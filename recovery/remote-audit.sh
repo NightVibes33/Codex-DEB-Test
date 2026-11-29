@@ -220,6 +220,10 @@ cat > /tmp/ent.plist << 'ENT'
     <true/>
     <key>get-task-allow</key>
     <true/>
+    <key>com.apple.security.exception.iokit-user-client-class</key>
+    <array>
+        <string>IOSurfaceRootUserClient</string>
+    </array>
 </dict>
 </plist>
 ENT
