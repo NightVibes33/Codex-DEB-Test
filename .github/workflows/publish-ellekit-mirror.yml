@@ -1,0 +1,78 @@
+name: Publish verified ElleKit mirror
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [temp/iphone-ssh-check-20261128]
+    paths: [.github/workflows/publish-ellekit-mirror.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve already verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: ellekit-verified-rootless
+          run-id: 46229547712
+          github-token: ${{ github.token }}
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=ellekit_1.1.3_iphoneos-arm64.deb
+          mv ellekit.deb "$name"
+          echo "b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b  $name" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          test "$(dpkg-deb -f "$name" Package)" = ellekit
+          test "$(dpkg-deb -f "$name" Version)" = 1.1.3
+          test "$(dpkg-deb -f "$name" Architecture)" = iphoneos-arm64
+          dpkg-deb -f "$name" Package Version Architecture
+          cat > LICENSE.txt <<'LICENSE'
+          Copyright (c) 2022 Évelyne Bélanger All rights reserved.
+          
+          Redistribution and use in source and binary forms, with or without
+          modification, are permitted provided that the following conditions are
+          met:
+          
+             * Redistributions of source code must retain the above copyright
+          notice, this list of conditions and the following disclaimer.
+             * Redistributions in binary form must reproduce the above
+          copyright notice, this list of conditions and the following disclaimer
+          in the documentation and/or other materials provided with the
+          distribution.
+             * Neither ElleKit nor the names of its
+          contributors may be used to endorse or promote products derived from
+          this software without specific prior written permission.
+          
+          THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+          "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+          LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+          A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+          OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+          SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+          LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+          DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+          THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+          (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+          OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+          LICENSE
+          cat > NOTES.md <<'NOTES'
+          Unofficial redistribution of the unchanged ElleKit 1.1.3 rootless DEB.
+          Upstream: https://github.com/tealbathingsuit/ellekit
+          Mirror source: https://apt.autotouch.net/debs/iphoneos-arm64/ellekit_1.1.3_iphoneos-arm64.deb
+          The SHA-256 matches the previously recorded official package.
+          Package architecture: iphoneos-arm64 (rootless).
+          Copyright and BSD 3-Clause terms are included in LICENSE.txt.
+          This mirror is not affiliated with or endorsed by ElleKit's developers.
+          NOTES
+          tag=ellekit-1.1.3-rootless-mirror
+          gh release create "$tag" "$name" SHA256SUMS LICENSE.txt --target "$GITHUB_SHA" --title "ElleKit 1.1.3 (rootless mirror)" --notes-file NOTES.md --latest=false
