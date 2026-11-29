@@ -1,0 +1,55 @@
+name: Publish ElleKit APT index
+on:
+  push:
+    branches: [temp/iphone-ssh-check-20261128]
+    paths: [.github/workflows/publish-ellekit-apt.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ellekit-apt
+      - name: Generate flat APT repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p apt/ellekit/debs
+          cd apt/ellekit
+          gh release download ellekit-1.1.3-rootless-mirror --pattern '*.deb' --dir debs
+          gh release download ellekit-1.1.3-rootless-mirror --pattern LICENSE.txt
+          gh release download ellekit-1.1.3-rootless-mirror --pattern SHA256SUMS
+          pkg=debs/ellekit_1.1.3_iphoneos-arm64.deb
+          echo "b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b  $pkg" | sha256sum -c -
+          dpkg-deb -f "$pkg"
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, subprocess, gzip, bz2, lzma, email.utils, datetime
+          p=Path('debs/ellekit_1.1.3_iphoneos-arm64.deb')
+          data=p.read_bytes()
+          control=subprocess.check_output(['dpkg-deb','-f',str(p)],text=True).rstrip()
+          index=(control+'\nFilename: ./'+str(p)+'\nSize: '+str(len(data))+'\nMD5sum: '+hashlib.md5(data).hexdigest()+'\nSHA1: '+hashlib.sha1(data).hexdigest()+'\nSHA256: '+hashlib.sha256(data).hexdigest()+'\n\n').encode()
+          files={'Packages':index,'Packages.gz':gzip.compress(index,mtime=0),'Packages.bz2':bz2.compress(index),'Packages.xz':lzma.compress(index)}
+          for name, contents in files.items(): Path(name).write_bytes(contents)
+          release=['Origin: ElleKit Rootless Mirror','Label: ElleKit Rootless Mirror','Suite: stable','Version: 1.0','Architectures: iphoneos-arm64','Description: Independent mirror of unchanged ElleKit 1.1.3','Date: '+email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc),usegmt=True)]
+          for label,fn in [('MD5Sum',hashlib.md5),('SHA1',hashlib.sha1),('SHA256',hashlib.sha256)]:
+              release.append(label+':')
+              for name,contents in files.items(): release.append(' '+fn(contents).hexdigest()+' '+str(len(contents))+' '+name)
+          Path('Release').write_text('\n'.join(release)+'\n')
+          Path('README.md').write_text('# ElleKit rootless mirror\n\nIndependent, unchanged redistribution of ElleKit 1.1.3. Upstream: https://github.com/tealbathingsuit/ellekit. See LICENSE.txt. The package digest matches the original verified package. This flat APT repository has unsigned metadata.\n')
+          assert gzip.decompress(Path('Packages.gz').read_bytes())==index
+          assert bz2.decompress(Path('Packages.bz2').read_bytes())==index
+          assert lzma.decompress(Path('Packages.xz').read_bytes())==index
+          print(Path('Release').read_text())
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "Publish verified ElleKit flat APT repository"
+          git push origin HEAD:ellekit-apt
