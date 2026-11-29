@@ -2,172 +2,147 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "KRW VIA PLUGIN INIT"
+sec "KRW SCAN"
 cd /tmp
-cat > kread2.c << 'CEOF'
+cat > kscan.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
 #include <dlfcn.h>
-#include <signal.h>
 #include <unistd.h>
 
-// libkrw plugin interface (from libkrw headers)
 typedef struct {
     uint64_t (*kbase)(void);
     int (*kread)(uint64_t from, void *to, size_t len);
     int (*kwrite)(const void *from, uint64_t to, size_t len);
     void *reserved[4];
-} krw_plugin_initializer_t;
-
-static volatile int got_signal = 0;
-static void sighandler(int sig) {
-    got_signal = sig;
-    // Can't do much in signal handler, just note it
-    _exit(128 + sig);
-}
+} krw_plugin_t;
 
 int main(void) {
-    signal(SIGSEGV, sighandler);
-    signal(SIGBUS, sighandler);
+    // Known from dimentio
+    const uint64_t KBASE = 0xFFFFFFF01A35C000ULL;
 
-    printf("=== Direct plugin init ===\n");
-    fflush(stdout);
-
-    // Load the dopamine plugin
     void *h = dlopen("/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib", RTLD_NOW);
     if (!h) { printf("dlopen: %s\n", dlerror()); return 1; }
 
-    // Get krw_initializer - it populates our struct
-    void (*init_fn)(krw_plugin_initializer_t *) = dlsym(h, "krw_initializer");
-    if (!init_fn) { printf("no krw_initializer\n"); return 1; }
-    printf("krw_initializer at %p\n", init_fn);
+    void (*init_fn)(krw_plugin_t *) = dlsym(h, "krw_initializer");
+    if (!init_fn) { printf("no init\n"); return 1; }
+
+    krw_plugin_t p = {0};
+    init_fn(&p);
+    printf("kread=%p kwrite=%p\n", p.kread, p.kwrite);
     fflush(stdout);
 
-    krw_plugin_initializer_t plugin = {0};
-    printf("calling krw_initializer...\n");
-    fflush(stdout);
-    init_fn(&plugin);
-    printf("plugin.kbase=%p kread=%p kwrite=%p\n", plugin.kbase, plugin.kread, plugin.kwrite);
+    if (!p.kread) { printf("no kread\n"); return 1; }
+
+    // Verify kbase by reading Mach-O magic
+    uint32_t magic = 0;
+    int ret = p.kread(KBASE, &magic, 4);
+    printf("kread(KBASE) ret=%d magic=0x%X (expect 0xFEEDFACF)\n", ret, magic);
     fflush(stdout);
 
-    if (!plugin.kbase) {
-        printf("kbase not set by plugin\n");
-        // Try alternative: load libkrw.0.dylib which orchestrates the plugin
-        printf("Trying libkrw.0.dylib wrapper...\n");
-        fflush(stdout);
-        void *lh = dlopen("/var/jb/usr/lib/libkrw.0.dylib", RTLD_NOW);
-        if (!lh) { printf("dlopen: %s\n", dlerror()); return 1; }
-        // Scan all symbols
-        const char *names[] = {"kbase", "kread", "kwrite", "kopen", "kclose",
-            "krw_kbase", "krw_kread", "krw_kwrite",
-            "krw_kread64", "krw_kwrite64", "krw_kread32", "krw_kwrite32",
-            NULL};
-        for (int i = 0; names[i]; i++) {
-            void *s = dlsym(lh, names[i]);
-            if (s) printf("  %s = %p\n", names[i], s);
-        }
-        fflush(stdout);
-
-        // Try the krw_ prefixed ones
-        uint64_t (*kb)(void) = dlsym(lh, "krw_kbase");
-        if (!kb) kb = dlsym(lh, "kbase");
-        if (kb) {
-            printf("Calling kbase...\n");
-            fflush(stdout);
-            uint64_t val = kb();
-            printf("kbase = 0x%llX\n", (unsigned long long)val);
-            fflush(stdout);
-        }
-        dlclose(lh);
-        return 0;
+    if (magic != 0xFEEDFACF) {
+        printf("Wrong magic - kread broken or wrong kbase\n");
+        return 1;
     }
 
-    uint64_t kb = plugin.kbase();
-    printf("kbase = 0x%llX\n", (unsigned long long)kb);
-    fflush(stdout);
-
-    if (kb == 0) { printf("kbase returned 0\n"); return 1; }
-
-    // Read Mach-O header to verify
-    uint8_t hdr[16];
-    int ret = plugin.kread(kb, hdr, 16);
-    printf("kread(kbase) ret=%d header: ", ret);
-    for (int i = 0; i < 16; i++) printf("%02X", hdr[i]);
-    printf("\n");
-    fflush(stdout);
-
-    if (ret != 0) { printf("kread failed\n"); return 1; }
-
-    // Read gPhysBase/gVirtBase
-    uint64_t pair[2] = {0};
-    ret = plugin.kread(kb + 0x7E40D8, pair, 16);
-    printf("gPhysBase=0x%llX gVirtBase=0x%llX (ret=%d)\n",
-        (unsigned long long)pair[0], (unsigned long long)pair[1], ret);
-    fflush(stdout);
-
-    // Scan __DATA for PMGR phys 0x20E000000
-    printf("\nScanning __DATA for 0x20E000000...\n");
-    int found = 0;
-    uint64_t data_base = kb + 0x7DC000;
+    // __DATA segment: kbase + 0x7DC000, size 0xA8000
+    uint64_t data_base = KBASE + 0x7DC000;
     uint8_t page[4096];
-    for (uint64_t off = 0; off < 0xA8000 && found < 10; off += 4096) {
-        ret = plugin.kread(data_base + off, page, 4096);
-        if (ret != 0) continue;
+
+    // 1. Find PMGR phys refs
+    printf("\n=== Scan __DATA for PMGR 0x20E000000 ===\n");
+    int pmgr_found = 0;
+    for (uint64_t off = 0; off < 0xA8000; off += 4096) {
+        if (p.kread(data_base + off, page, 4096) != 0) continue;
         for (int j = 0; j <= 4096 - 8; j += 8) {
             uint64_t val;
             memcpy(&val, page + j, 8);
             if (val == 0x20E000000ULL) {
                 uint64_t addr = data_base + off + j;
-                printf("PMGR HIT at 0x%llX\n", (unsigned long long)addr);
+                printf("PMGR at 0x%llX\n", (unsigned long long)addr);
                 uint64_t ctx[8];
-                plugin.kread(addr - 32, ctx, 64);
+                p.kread(addr - 32, ctx, 64);
                 for (int k = 0; k < 8; k++)
                     printf("  [%+d] 0x%llX%s\n", (k-4)*8,
                         (unsigned long long)ctx[k], k==4?" <--":"");
-                found++;
+                pmgr_found++;
                 fflush(stdout);
-            }
-            // Also check for SGX phys 0x201000000
-            if (val == 0x201000000ULL) {
-                printf("SGX HIT at 0x%llX\n", (unsigned long long)(data_base + off + j));
-                found++;
             }
         }
     }
 
-    // Scan for IO virtual addresses
-    printf("\nScanning for IO VAs (0xFFFFFFF030-040)...\n");
-    int iofound = 0;
-    for (uint64_t off = 0; off < 0xA8000 && iofound < 40; off += 4096) {
-        ret = plugin.kread(data_base + off, page, 4096);
-        if (ret != 0) continue;
+    // 2. Find IO virtual addresses (kernel IO mappings live in 0xFFFFFFF03x range)
+    printf("\n=== Scan __DATA for IO VAs ===\n");
+    int io_found = 0;
+    for (uint64_t off = 0; off < 0xA8000; off += 4096) {
+        if (p.kread(data_base + off, page, 4096) != 0) continue;
         for (int j = 0; j <= 4096 - 8; j += 8) {
             uint64_t val;
             memcpy(&val, page + j, 8);
             if (val >= 0xFFFFFFF030000000ULL && val < 0xFFFFFFF040000000ULL) {
-                printf("  kaddr=0x%llX val=0x%llX\n",
+                printf("  0x%llX -> 0x%llX\n",
                     (unsigned long long)(data_base + off + j), (unsigned long long)val);
-                iofound++;
+                io_found++;
             }
         }
     }
-    printf("IO VAs found: %d, PMGR refs: %d\n", iofound, found);
 
-    // If we found IO VAs, try to identify PMGR mapping
-    // PMGR is 1MB at phys 0x20E000000
-    // The IO VA for it would be gVirtBase + (0x20E000000 - gPhysBase) if in DRAM
-    // But PMGR is MMIO, not DRAM, so it uses ml_io_map
-    // The kernel keeps an io_map list. Try reading at some known offsets.
+    // 3. Also scan PRELINK_DATA
+    printf("\n=== Scan PRELINK_DATA for PMGR 0x20E000000 ===\n");
+    uint64_t pld = 0xFFFFFFF01ACF8000ULL;
+    for (uint64_t off = 0; off < 0x140000; off += 4096) {
+        if (p.kread(pld + off, page, 4096) != 0) continue;
+        for (int j = 0; j <= 4096 - 8; j += 8) {
+            uint64_t val;
+            memcpy(&val, page + j, 8);
+            if (val == 0x20E000000ULL) {
+                uint64_t addr = pld + off + j;
+                printf("PMGR at 0x%llX\n", (unsigned long long)addr);
+                uint64_t ctx[8];
+                p.kread(addr - 32, ctx, 64);
+                for (int k = 0; k < 8; k++)
+                    printf("  [%+d] 0x%llX%s\n", (k-4)*8,
+                        (unsigned long long)ctx[k], k==4?" <--":"");
+                pmgr_found++;
+                fflush(stdout);
+            }
+        }
+    }
+
+    // 4. Scan PRELINK_DATA for IO VAs
+    printf("\n=== PRELINK_DATA IO VAs ===\n");
+    for (uint64_t off = 0; off < 0x140000; off += 4096) {
+        if (p.kread(pld + off, page, 4096) != 0) continue;
+        for (int j = 0; j <= 4096 - 8; j += 8) {
+            uint64_t val;
+            memcpy(&val, page + j, 8);
+            if (val >= 0xFFFFFFF030000000ULL && val < 0xFFFFFFF040000000ULL) {
+                printf("  0x%llX -> 0x%llX\n",
+                    (unsigned long long)(pld + off + j), (unsigned long long)val);
+                io_found++;
+            }
+        }
+    }
+
+    printf("\nTotal: PMGR refs=%d, IO VAs=%d\n", pmgr_found, io_found);
+    printf("kwrite=%s\n", p.kwrite ? "YES" : "NO");
+
+    // 5. If we found PMGR phys ref paired with an IO VA, that's the mapping
+    // Also try reading gPhysBase/gVirtBase
+    uint64_t pair[2] = {0};
+    if (p.kread(KBASE + 0x7E40D8, pair, 16) == 0) {
+        printf("\ngPhysBase=0x%llX gVirtBase=0x%llX\n",
+            (unsigned long long)pair[0], (unsigned long long)pair[1]);
+    }
 
     printf("\nDONE\n");
     return 0;
 }
 CEOF
 
-echo "compile:"
-clang -o /tmp/kread2 /tmp/kread2.c -arch arm64 2>&1
+clang -o /tmp/kscan /tmp/kscan.c -arch arm64 2>&1
 echo "rc=$?"
 cat > /tmp/ent.plist << 'EEOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -191,9 +166,9 @@ cat > /tmp/ent.plist << 'EEOF'
 </dict>
 </plist>
 EEOF
-ldid -S/tmp/ent.plist /tmp/kread2 2>&1
+ldid -S/tmp/ent.plist /tmp/kscan 2>&1
 echo "run:"
-timeout 30 /tmp/kread2 2>&1
+timeout 45 /tmp/kscan 2>&1
 echo "exit: $?"
 
-sec "DONE23"
+sec "DONE24"
