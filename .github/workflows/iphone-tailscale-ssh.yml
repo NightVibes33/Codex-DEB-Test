@@ -41,21 +41,13 @@ jobs:
           sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
           app=/var/jb/Applications/ClaudeCode.app
-          echo '=== APP METADATA ==='
-          ls -ld "$app"
-          ls -l "$app" | head -n 30
-          plutil -p "$app/Info.plist" 2>/dev/null | grep -Ei 'CFBundleExecutable|CFBundleIdentifier|MinimumOSVersion|CFBundleDisplayName' || true
-          echo '=== CRASH SUMMARY ==='
-          for f in $(find /var/mobile/Library/Logs/CrashReporter -maxdepth 2 -iname 'ClaudeCode*.ips' -type f 2>/dev/null | sort | tail -n 2); do
-            grep -E '"(exception|termination|faultingThread|app_name|procName|indicator|namespace|reason|asi)"' "$f" | cut -c1-350 | head -n 20
-          done
-          echo '=== LAUNCHER FILE TYPE ==='
-          file "$app/ClaudeCode" 2>/dev/null || true
-          echo '=== LAUNCHER PATH REFERENCES ==='
-          strings "$app/ClaudeCode" 2>/dev/null | grep -E '/bin/(sh|zsh|bash)|/usr/(bin|local)|/var/jb|posix_spawn' | head -n 25 || true
-          echo '=== CLI ==='
-          ls -l /var/jb/usr/local/bin/claude /var/jb/usr/local/bin/claude-auth
-          echo '=== TERMINAL APP ==='
-          ls -ld /var/jb/Applications/NewTerm.app
+          echo '=== LAUNCHER SOURCE ==='
+          cat "$app/launcher.m" "$app/launcher.c" "$app/Info.plist"
+          echo '=== NEWTERM URL CONFIG ==='
+          cat /var/jb/Applications/NewTerm.app/Info.plist 2>/dev/null | grep -A20 -B2 'CFBundleURL' | head -n 50 || true
+          echo '=== CLI SCRIPT ==='
+          sed -n '1,110p' /var/jb/usr/local/bin/claude
+          echo '=== RECENT CRASH REPORT NAMES ==='
+          find /var/mobile/Library/Logs/CrashReporter -maxdepth 2 -type f -iname '*claude*' -print 2>/dev/null | head -n 20
           echo '=== END ==='
           REMOTE
