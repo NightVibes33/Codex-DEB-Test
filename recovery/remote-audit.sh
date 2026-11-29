@@ -2,40 +2,53 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "LIBKRW HEADER CHECK"
-# Check if libkrw header exists for compilation
-ls -la /var/jb/usr/include/libkrw* 2>/dev/null || echo "(no libkrw header)"
-find /var/jb/usr/include -name '*krw*' 2>/dev/null || echo "(no krw includes found)"
-find /var/jb/usr/include -name '*dimentio*' 2>/dev/null || echo "(no dimentio includes)"
+sec "CLANG SEARCH"
+which clang cc gcc 2>/dev/null || echo "(no compiler in PATH)"
+apt-cache search clang 2>/dev/null | head -20 || echo "(apt-cache failed)"
+apt-cache search compiler 2>/dev/null | grep -i 'clang\|llvm\|gcc\|cc' | head -20 || echo "(no compiler packages)"
+dpkg -l 2>/dev/null | grep -i clang | head -10 || echo "(no clang dpkg)"
 
-sec "LIBKRW DEV INSTALL"
-# Install libkrw-dev for the header
-apt-get install -y libkrw-dev 2>&1 | tail -5 || echo "(install failed)"
-ls -la /var/jb/usr/include/libkrw* 2>/dev/null || echo "(still no header)"
-
-sec "LIBKRW HEADER CONTENT"
-cat /var/jb/usr/include/libkrw.h 2>/dev/null | head -60 || echo "(no header)"
-
-sec "LIBDIMENTIO HEADER"
-apt-get install -y libdimentio-dev 2>&1 | tail -5 || echo "(install failed)"
-cat /var/jb/usr/include/libdimentio.h 2>/dev/null | head -80 || echo "(no header)"
-
-sec "ARCH INFO"
-uname -m
-file /var/jb/usr/bin/dimentio 2>/dev/null || true
-# Check SDK/toolchain availability
+sec "TOOLCHAIN CHECK"
+ls /var/jb/usr/bin/clang* /var/jb/usr/bin/cc* /var/jb/usr/bin/gcc* 2>/dev/null || echo "(no compiler binaries)"
+ls /usr/bin/clang* /usr/bin/cc* /usr/bin/gcc* 2>/dev/null || echo "(no system compiler)"
+# Check for iOS SDK paths
 ls /var/jb/usr/lib/clang/ 2>/dev/null || echo "(no clang lib)"
-ls /usr/lib/clang/ 2>/dev/null || echo "(no system clang)"
+ls /usr/lib/libSystem* 2>/dev/null || echo "(no system libSystem)"
+ls /usr/lib/libc* 2>/dev/null | head -5
 
-sec "DIMENTIO SOURCE REVIEW"
-# dimentio actually can do phys read/write internally - let's check its strings
-strings /var/jb/usr/bin/dimentio 2>/dev/null | grep -iE 'phys|kread|kwrite|read|write|kcall|MMIO|map' | head -20 || true
+sec "SDK HEADERS"
+ls /usr/include/ 2>/dev/null | head -10 || echo "(no /usr/include)"
+ls /var/jb/usr/include/stdio.h 2>/dev/null || echo "(no stdio.h in /var/jb)"
+# Check if iOS SDK exists
+ls /var/jb/usr/share/SDKs/ 2>/dev/null || echo "(no SDKs dir)"
+find /var/jb -name 'libSystem*' 2>/dev/null | head -5 || echo "(no jb libSystem)"
 
-sec "KRW VIA LIBKRW TEST"
-# Let's see if we can run a tiny script using the system's built-in tools
-# Check if there's any scripting language available
-which perl ruby lua 2>/dev/null || echo "(no scripting lang)"
-# Check for any existing tools that do kernel memory access
-ls /var/jb/usr/bin/ 2>/dev/null | tr ' ' '\n' | sort | head -100
+sec "AVAILABLE SYSTEM LIBS"
+ls /usr/lib/system/ 2>/dev/null | head -20 || echo "(no /usr/lib/system)"
 
-sec "DONE6"
+sec "TRY APT INSTALL CLANG"
+apt-get install -y clang 2>&1 | tail -10 || echo "(clang install failed)"
+which clang 2>/dev/null && clang --version 2>&1 | head -3
+
+sec "ALTERNATIVE: TRY COMPILE TEST"
+# If clang is available, try a minimal compile
+if command -v clang >/dev/null 2>&1; then
+  cat > /tmp/test.c << 'TESTC'
+#include <stdio.h>
+#include <dlfcn.h>
+int main() { printf("hello from compiled binary\n"); return 0; }
+TESTC
+  clang -o /tmp/test /tmp/test.c -ldl 2>&1 || echo "(compile failed)"
+  /tmp/test 2>&1 || echo "(run failed)"
+  file /tmp/test 2>/dev/null || true
+  rm -f /tmp/test /tmp/test.c
+else
+  echo "(no clang to test)"
+fi
+
+sec "OSXCROSS OR THEOS CHECK"
+ls /var/jb/opt/theos/ 2>/dev/null | head -5 || echo "(no theos)"
+ls /var/jb/usr/share/theos/ 2>/dev/null || echo "(no theos share)"
+apt-cache search theos 2>/dev/null | head -5 || echo "(no theos in apt)"
+
+sec "DONE7"
