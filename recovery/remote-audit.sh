@@ -2,9 +2,9 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "DEPLOY64: steal dimentio's tfp0 for MMIO access"
+sec "DEPLOY65: tfp0 + vm_region enumeration for PMGR"
 
-cat > /tmp/oc64.c << 'CEOF'
+cat > /tmp/oc65.c << 'CEOF'
 #include <stdio.h>
 #include <mach/mach.h>
 #include <stdint.h>
@@ -18,56 +18,47 @@ cat > /tmp/oc64.c << 'CEOF'
 static int g_fd = -1;
 static mach_port_t g_tfp0 = MACH_PORT_NULL;
 
-// Scan loaded images for mach ports that can read kernel memory
-static void find_tfp0(void) {
-    uint32_t count = _dyld_image_count();
-    dprintf(g_fd, "dyld images: %d\n", count);
+static uint64_t kr64(uint64_t addr) {
+    uint64_t v = 0;
+    vm_size_t sz = 8;
+    vm_read_overwrite(g_tfp0, addr, 8, (vm_address_t)&v, &sz);
+    return v;
+}
 
+static uint32_t kr32(uint64_t addr) {
+    uint32_t v = 0;
+    vm_size_t sz = 4;
+    vm_read_overwrite(g_tfp0, addr, 4, (vm_address_t)&v, &sz);
+    return v;
+}
+
+static void find_tfp0(void) {
+    /* Scan dimentio's __DATA for a port that reads kbase */
+    uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; i++) {
         const char *name = _dyld_get_image_name(i);
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
         const struct mach_header_64 *mh = (void*)_dyld_get_image_header(i);
-
         if (!mh || !name) continue;
-        // Only scan dimentio and libdimentio
-        if (!strstr(name, "dimentio") && !strstr(name, "libdimentio")) continue;
+        if (!strstr(name, "dimentio")) continue;
 
-        dprintf(g_fd, "Scanning: %s (slide=0x%lx)\n", name, (unsigned long)slide);
-
-        // Find __DATA segment
         uint64_t offset = sizeof(struct mach_header_64);
         for (uint32_t c = 0; c < mh->ncmds; c++) {
             struct load_command *lc = (void*)((uint8_t*)mh + offset);
-            if (lc->cmd == 0x19) { // LC_SEGMENT_64
+            if (lc->cmd == 0x19) {
                 struct segment_command_64 *seg = (void*)lc;
                 if (strcmp(seg->segname, "__DATA") == 0) {
-                    uint64_t data_start = seg->vmaddr + slide;
-                    uint64_t data_size = seg->vmsize;
-                    dprintf(g_fd, "  __DATA: 0x%llx - 0x%llx (%lld bytes)\n",
-                            (unsigned long long)data_start,
-                            (unsigned long long)(data_start + data_size),
-                            (long long)data_size);
-
-                    // Scan for Mach port values (small positive integers in port range)
-                    // tfp0 would be a 32-bit mach_port_t value
-                    uint32_t *scan = (uint32_t*)data_start;
-                    uint32_t nwords = (uint32_t)(data_size / 4);
-
-                    for (uint32_t w = 0; w < nwords; w++) {
+                    uint32_t *scan = (uint32_t*)(seg->vmaddr + slide);
+                    uint32_t nw = (uint32_t)(seg->vmsize / 4);
+                    for (uint32_t w = 0; w < nw; w++) {
                         uint32_t val = scan[w];
-                        // Mach ports are typically small-ish positive numbers
-                        // with specific bit patterns (low bits indicate right type)
-                        // Port names: bits [31:8] = index, bits [7:4] = gen, bits [3:0] = type
-                        // Type 2 = send right, type 3 = receive right
-                        if (val >= 0x100 && val <= 0x20000 && (val & 0x3) != 0) {
-                            // Test this potential port with vm_read_overwrite
+                        if (val >= 0x103 && val <= 0x20000 && (val & 0x3) != 0) {
                             uint64_t kval = 0;
                             vm_size_t sz = 8;
-                            kern_return_t kr = vm_read_overwrite(val,
-                                0xFFFFFFF01A35C000ULL, 8, (vm_address_t)&kval, &sz);
-                            if (kr == 0 && kval == 0x100000cfeedfacfULL) {
-                                dprintf(g_fd, "  FOUND tfp0=0x%x at offset 0x%x! kval=0x%llx\n",
-                                        val, w*4, (unsigned long long)kval);
+                            if (vm_read_overwrite(val, 0xFFFFFFF01A35C000ULL, 8,
+                                    (vm_address_t)&kval, &sz) == 0
+                                && kval == 0x100000cfeedfacfULL) {
+                                dprintf(g_fd, "FOUND tfp0=0x%x at DATA+0x%x\n", val, w*4);
                                 g_tfp0 = val;
                                 return;
                             }
@@ -79,143 +70,147 @@ static void find_tfp0(void) {
         }
     }
 
-    // Also check the main binary's ipc space for ports
-    // Try the dimentio binary's known port (from output: host = 0xC0B)
-    // The kernel task port would be in the same port space
+    /* Brute: scan port namespace */
     mach_port_t host = mach_host_self();
-    dprintf(g_fd, "host_self=0x%x\n", host);
-
-    // Scan nearby port numbers
-    for (mach_port_t p = 0x103; p < host + 0x1000; p += 4) {
+    dprintf(g_fd, "host=0x%x, brute scanning...\n", host);
+    for (mach_port_t p = 0x103; p < host + 0x2000; p += 4) {
         if (p == host || p == mach_task_self()) continue;
         uint64_t kval = 0;
         vm_size_t sz = 8;
-        kern_return_t kr = vm_read_overwrite(p,
-            0xFFFFFFF01A35C000ULL, 8, (vm_address_t)&kval, &sz);
-        if (kr == 0 && kval == 0x100000cfeedfacfULL) {
-            dprintf(g_fd, "FOUND tfp0=0x%x (brute) kval=0x%llx\n",
-                    p, (unsigned long long)kval);
+        if (vm_read_overwrite(p, 0xFFFFFFF01A35C000ULL, 8,
+                (vm_address_t)&kval, &sz) == 0
+            && kval == 0x100000cfeedfacfULL) {
+            dprintf(g_fd, "FOUND tfp0=0x%x (brute)\n", p);
             g_tfp0 = p;
             return;
         }
     }
-
-    dprintf(g_fd, "tfp0 not found\n");
+    dprintf(g_fd, "tfp0 NOT found\n");
 }
 
 static void oc_atexit(void) {
     g_fd = open("/var/jb/oc_result.txt", O_WRONLY|O_CREAT|O_TRUNC, 0644);
     if (g_fd < 0) return;
-
-    dprintf(g_fd, "=== DEPLOY64 (pid=%d) ===\n", getpid());
+    dprintf(g_fd, "=== DEPLOY65 ===\n");
 
     find_tfp0();
+    if (g_tfp0 == MACH_PORT_NULL) { close(g_fd); return; }
 
-    if (g_tfp0 == MACH_PORT_NULL) {
-        dprintf(g_fd, "No tfp0 found\n");
-        close(g_fd);
-        return;
-    }
+    /* ---- Phase 1: Try the IO pair from deploy63 directly ---- */
+    /* IO pair: phys=0x200000000 virt=0xfffffff0c0458000 */
+    /* PMGR = arm-io+0x0E000000 => virt=0xfffffff0ce458000 */
+    uint64_t pmgr_guess = 0xFFFFFFF0CE458000ULL;
+    uint32_t pmgr_test = kr32(pmgr_guess);
+    dprintf(g_fd, "PMGR guess 0x%llx => 0x%x\n",
+            (unsigned long long)pmgr_guess, pmgr_test);
 
-    dprintf(g_fd, "\n=== MMIO ACCESS via tfp0=0x%x ===\n", g_tfp0);
+    /* Also try the base IO mapping */
+    uint64_t io_base = 0xFFFFFFF0C0458000ULL;
+    uint32_t io_test = kr32(io_base);
+    dprintf(g_fd, "IO base 0x%llx => 0x%x\n",
+            (unsigned long long)io_base, io_test);
 
-    // Read PMGR registers via vm_read_overwrite
-    // First need to find the PMGR virtual address
-    // Let's try reading via the IO virtual mapping we found earlier
-    // Or try direct page table walk
+    /* ---- Phase 2: vm_region_64 enumeration ---- */
+    /* Jump between mapped regions — FAST, no brute force */
+    dprintf(g_fd, "\n--- vm_region_64 scan ---\n");
 
-    // First, let's check: does vm_read_overwrite work for the IO pair we found?
-    // IO pair: phys=0x200000000, virt=0xfffffff0c0458000
-    // PMGR would be at 0xfffffff0c0458000 + 0x0E000000 = 0xfffffff0ce458000
+    /* Start above physmap end (~gVirtBase + 2GB DRAM) */
+    uint64_t address = 0xFFFFFFF0B0000000ULL;
+    int found = 0;
 
-    uint64_t test_addrs[] = {
-        0xFFFFFFF0CE458000ULL, // from IO pair
-        // Try ranges near kernel memory
-    };
+    while (address < 0xFFFFFFFF00000000ULL && found < 200) {
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
 
-    for (int i = 0; i < 1; i++) {
-        uint64_t v = 0;
-        vm_size_t sz = 8;
-        kern_return_t kr = vm_read_overwrite(g_tfp0, test_addrs[i], 8, (vm_address_t)&v, &sz);
-        dprintf(g_fd, "vm_read(0x%llx): kr=%d v=0x%llx\n",
-                (unsigned long long)test_addrs[i], kr, (unsigned long long)v);
-    }
+        kern_return_t ret = vm_region_64(g_tfp0,
+            (vm_address_t*)&address, &size,
+            VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj);
 
-    // Smart approach: use the page table to find MMIO mappings
-    // Find TTBR1 by looking for cpu_data->cpu_ttep
-    // The kernel task's pmap contains the TTBR1 value
-
-    // kernproc = 0xFFFFFFF01A486978
-    // From kernproc, we can find the kernel task
-    // proc->task is at offset 16 on this kernel
-    uint64_t kernproc = 0xFFFFFFF01A486978ULL;
-    uint64_t v = 0;
-    vm_size_t sz = 8;
-
-    // Read a few fields around kernproc to find the task
-    dprintf(g_fd, "\nKernel proc fields:\n");
-    for (int off = 0; off <= 0x40; off += 8) {
-        vm_read_overwrite(g_tfp0, kernproc + off, 8, (vm_address_t)&v, &sz);
-        dprintf(g_fd, "  kernproc+0x%02x = 0x%llx\n", off, (unsigned long long)v);
-    }
-
-    // kernel_task is typically at offset 0x10 from kernproc
-    uint64_t kernel_task = 0;
-    vm_read_overwrite(g_tfp0, kernproc + 0x10, 8, (vm_address_t)&kernel_task, &sz);
-    dprintf(g_fd, "\nkernel_task = 0x%llx\n", (unsigned long long)kernel_task);
-
-    if (kernel_task && (kernel_task >> 32) >= 0xFFFFFFF0) {
-        // From task, find pmap
-        // task->map is at some offset, map->pmap is at some offset
-        // Let's dump task fields to find the map
-        dprintf(g_fd, "Task fields:\n");
-        for (int off = 0; off <= 0x100; off += 8) {
-            vm_read_overwrite(g_tfp0, kernel_task + off, 8, (vm_address_t)&v, &sz);
-            if (v && (v >> 32) >= 0xFFFFFFF0)
-                dprintf(g_fd, "  task+0x%02x = 0x%llx\n", off, (unsigned long long)v);
+        if (ret != KERN_SUCCESS) {
+            dprintf(g_fd, "vm_region_64 ended: kr=%d after %d regions\n", ret, found);
+            break;
         }
-    }
 
-    // Meanwhile, try brute-force IO mapping discovery
-    // The PMGR PS_* registers have a characteristic pattern:
-    // - Non-zero values (device power states)
-    // - Bit patterns with specific fields
-    // Let's try scanning the address space above the physmap
-    // gVirtBase+2GB = 0xFFFFFFF0B0AD8000
-    // IO mappings are typically above this
+        /* Report all regions — IO maps are typically <=16MB */
+        if (size <= 0x10000000) {
+            uint32_t r0 = kr32(address);
+            uint32_t r4 = kr32(address + 4);
+            dprintf(g_fd, "R 0x%llx sz=0x%llx p=%d/%d [0]=0x%x [4]=0x%x\n",
+                    (unsigned long long)address, (unsigned long long)size,
+                    info.protection, info.max_protection, r0, r4);
 
-    dprintf(g_fd, "\nScanning for PMGR beyond physmap...\n");
-    uint64_t scan_base = 0xFFFFFFF0B0000000ULL;
-    uint64_t scan_end = 0xFFFFFFF110000000ULL;
-    uint64_t step = 0x1000000; // 16MB steps
+            /* Check if this is PMGR: size ~1MB, non-zero content */
+            /* PMGR is 0x100000 (1MB) and PS_* regs have non-zero values */
+            if (size >= 0x80000 && size <= 0x200000 && (r0 || r4)) {
+                /* Read some characteristic PMGR offsets */
+                uint32_t ps0 = kr32(address + 0x0);
+                uint32_t ps1 = kr32(address + 0x8);
+                uint32_t ps2 = kr32(address + 0x10);
+                uint32_t ps3 = kr32(address + 0x48000); /* GPU PS reg area */
+                uint32_t clk = kr32(address + 0x68000); /* memory clock area */
+                dprintf(g_fd, "  PMGR? ps0=0x%x ps1=0x%x ps2=0x%x gpu=0x%x mem=0x%x\n",
+                        ps0, ps1, ps2, ps3, clk);
+            }
 
-    for (uint64_t addr = scan_base; addr < scan_end; addr += step) {
-        uint32_t val32 = 0;
-        vm_size_t s4 = 4;
-        kern_return_t kr = vm_read_overwrite(g_tfp0, addr, 4, (vm_address_t)&val32, &s4);
-        if (kr == 0 && val32 != 0) {
-            // Found non-zero readable memory above physmap
-            // Check if it looks like PMGR by reading a few registers
-            uint32_t v2 = 0, v3 = 0, v4 = 0;
-            vm_read_overwrite(g_tfp0, addr + 0x1000, 4, (vm_address_t)&v2, &s4);
-            vm_read_overwrite(g_tfp0, addr + 0x2000, 4, (vm_address_t)&v3, &s4);
-            vm_read_overwrite(g_tfp0, addr + 0x10000, 4, (vm_address_t)&v4, &s4);
-            dprintf(g_fd, "  0x%llx: [0]=0x%x [0x1000]=0x%x [0x2000]=0x%x [0x10000]=0x%x\n",
-                    (unsigned long long)addr, val32, v2, v3, v4);
+            /* Check if SGX (GPU): ~2MB region */
+            if (size >= 0x100000 && size <= 0x400000 && (r0 || r4)) {
+                uint32_t s0 = kr32(address);
+                uint32_t s4 = kr32(address + 0x100);
+                dprintf(g_fd, "  SGX? [0]=0x%x [0x100]=0x%x\n", s0, s4);
+            }
+
+            found++;
+        } else {
+            /* Large region — just note it */
+            dprintf(g_fd, "R 0x%llx sz=0x%llx (large) p=%d/%d\n",
+                    (unsigned long long)address, (unsigned long long)size,
+                    info.protection, info.max_protection);
+            found++;
         }
+
+        address += size;
     }
 
-    dprintf(g_fd, "\n=== DONE ===\n");
+    /* ---- Phase 3: Also check below physmap for IO maps ---- */
+    /* Some IO maps may be between __PLK and physmap */
+    dprintf(g_fd, "\n--- pre-physmap scan ---\n");
+    address = 0xFFFFFFF01B000000ULL; /* after kernel __DATA */
+    int found2 = 0;
+    while (address < 0xFFFFFFF030000000ULL && found2 < 100) {
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+
+        kern_return_t ret = vm_region_64(g_tfp0,
+            (vm_address_t*)&address, &size,
+            VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj);
+
+        if (ret != KERN_SUCCESS) break;
+        if (address >= 0xFFFFFFF030000000ULL) break;
+
+        if (size <= 0x10000000 && size >= 0x1000) {
+            uint32_t r0 = kr32(address);
+            dprintf(g_fd, "R 0x%llx sz=0x%llx p=%d/%d [0]=0x%x\n",
+                    (unsigned long long)address, (unsigned long long)size,
+                    info.protection, info.max_protection, r0);
+            found2++;
+        }
+        address += size;
+    }
+    dprintf(g_fd, "pre-physmap: %d regions\n", found2);
+
+    dprintf(g_fd, "\n=== DONE65 ===\n");
     close(g_fd);
 }
 
 __attribute__((constructor))
-void oc_start(void) {
-    atexit(oc_atexit);
-}
+void oc_start(void) { atexit(oc_atexit); }
 CEOF
 
-clang -shared -o /tmp/oc64.dylib /tmp/oc64.c -arch arm64 \
+clang -shared -o /tmp/oc65.dylib /tmp/oc65.c -arch arm64 \
   -Wno-deprecated-declarations -O2 2>&1
 echo "compile=$?"
 
@@ -238,16 +233,16 @@ cat > /tmp/ent.plist << 'ENTEOF'
 </plist>
 ENTEOF
 
-ldid -S/tmp/ent.plist /tmp/oc64.dylib 2>&1
+ldid -S/tmp/ent.plist /tmp/oc65.dylib 2>&1
 echo "sign=$?"
-cp /tmp/oc64.dylib /var/jb/oc64.dylib
+cp /tmp/oc65.dylib /var/jb/oc65.dylib
 rm -f /var/jb/oc_result.txt
 
 sec "RUNNING"
-DYLD_INSERT_LIBRARIES=/var/jb/oc64.dylib /var/jb/usr/bin/dimentio 2>&1
+DYLD_INSERT_LIBRARIES=/var/jb/oc65.dylib /var/jb/usr/bin/dimentio 2>&1
 echo "exit=$?"
 
 sec "RESULTS"
 cat /var/jb/oc_result.txt 2>/dev/null || echo "(no result)"
 
-sec "DONE64"
+sec "DONE65"
