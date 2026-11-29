@@ -2,168 +2,158 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "MACH KREAD"
+sec "PHYSMEM CHECK"
+ls -la /dev/kmem /dev/mem 2>&1
+# Check for any physmem kext
+kextstat 2>/dev/null | grep -i phys
+# Check for Dopamine's krw channel
+ls -la /var/jb/var/run/ 2>/dev/null | head
+ls -la /var/run/ 2>/dev/null | head
+
+sec "DIMENTIO DETAIL"
+# Get dimentio's full help and test its read capability
+strings /var/jb/usr/bin/dimentio 2>/dev/null | grep -iE 'read|dump|usage|help|r[0-9]' | head -20
+
+sec "IOKit PHYSMAP"
 cd /tmp
-cat > mkread.c << 'CEOF'
+cat > physmap.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <IOKit/IOKitLib.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <sys/mman.h>
+#include <fcntl.h>
 
-// mach_vm.h is blocked on iOS, declare manually
-extern kern_return_t mach_vm_read_overwrite(vm_map_t, uint64_t, uint64_t, uint64_t, uint64_t*);
-
-// Known from dimentio
-#define KBASE 0xFFFFFFF01A35C000ULL
-
-int kread_mach(mach_port_t tp, uint64_t addr, void *buf, size_t len) {
-    mach_vm_size_t outsize = 0;
-    kern_return_t kr = mach_vm_read_overwrite(tp, addr, len, (mach_vm_address_t)buf, &outsize);
-    return (kr == KERN_SUCCESS && outsize == len) ? 0 : -1;
-}
+// Try to map PMGR physical address via IOKit IOMemoryDescriptor
+// or via /dev/mem
 
 int main(void) {
-    // Method 1: task_for_pid(0) - get kernel task
-    mach_port_t kernel_task = MACH_PORT_NULL;
+    printf("uid=%d\n", getuid());
+    fflush(stdout);
+
+    // Method 1: /dev/mem
+    int fd = open("/dev/mem", O_RDWR);
+    printf("/dev/mem: fd=%d\n", fd);
+    if (fd >= 0) {
+        void *map = mmap(NULL, 0x1000, PROT_READ, MAP_SHARED, fd, 0x20E000000ULL);
+        printf("mmap PMGR: %p\n", map);
+        if (map != MAP_FAILED) {
+            uint32_t val;
+            memcpy(&val, map, 4);
+            printf("PMGR[0] = 0x%08X\n", val);
+        }
+        close(fd);
+    }
+
+    // Method 2: IOKit IODeviceMemory - try getting ApplePMGR's mapped memory
+    printf("\n=== IOKit ApplePMGR ===\n");
+    fflush(stdout);
+
+    // Try to find the PMGR kext's IOService and get its memory mapping
+    CFMutableDictionaryRef match;
+    io_iterator_t iter;
     kern_return_t kr;
 
-    printf("pid=%d uid=%d\n", getpid(), getuid());
-    fflush(stdout);
+    // Search for AppleS8000PMGR or any PMGR IOService
+    const char *classes[] = {
+        "AppleARMPMGR", "AppleS8000PMGR", "ApplePMGR",
+        "AppleARMIO", NULL
+    };
+    for (int i = 0; classes[i]; i++) {
+        match = IOServiceMatching(classes[i]);
+        if (!match) continue;
+        kr = IOServiceGetMatchingServices(0, match, &iter);
+        if (kr != KERN_SUCCESS) continue;
+        io_service_t svc = IOIteratorNext(iter);
+        if (svc) {
+            io_name_t name;
+            IORegistryEntryGetName(svc, name);
+            printf("Found %s: %s\n", classes[i], name);
 
-    kr = task_for_pid(mach_task_self(), 0, &kernel_task);
-    printf("task_for_pid(0): kr=%d port=%u\n", kr, kernel_task);
-    fflush(stdout);
+            // Try to open a user client
+            io_connect_t conn = 0;
+            kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
+            printf("  IOServiceOpen: kr=%d conn=%u\n", kr, conn);
 
-    if (kr != KERN_SUCCESS || kernel_task == MACH_PORT_NULL) {
-        // Method 2: Try host_get_special_port
-        mach_port_t host = mach_host_self();
-        kr = host_get_special_port(host, HOST_LOCAL_NODE, 4, &kernel_task);
-        printf("host_get_special_port(4): kr=%d port=%u\n", kr, kernel_task);
-        fflush(stdout);
+            if (conn) {
+                // Try to map memory
+                mach_vm_address_t addr = 0;
+                mach_vm_size_t size = 0;
+                // Use IOConnectMapMemory
+                // extern kern_return_t IOConnectMapMemory64(...)
+                // Not available in headers, declare manually
+            }
+            IOObjectRelease(svc);
+        }
+        IOObjectRelease(iter);
     }
 
-    if (kernel_task == MACH_PORT_NULL) {
-        printf("Cannot get kernel task port\n");
-        return 1;
-    }
-
-    // Verify by reading Mach-O magic at kbase
-    uint32_t magic = 0;
-    int ret = kread_mach(kernel_task, KBASE, &magic, 4);
-    printf("kread(KBASE) ret=%d magic=0x%X\n", ret, magic);
+    // Method 3: Use IODeviceMemory approach
+    // Create an IOMemoryDescriptor for physical address and map it
+    printf("\n=== Direct PMGR register access via IOKit properties ===\n");
     fflush(stdout);
 
-    if (magic != 0xFEEDFACF) {
-        printf("Wrong magic or kread failed\n");
-        // Try with KSLR slide variants
-        return 1;
-    }
+    // Look for AppleARMPE or arm-io in IOService plane
+    match = IOServiceMatching("AppleARMIODevice");
+    kr = IOServiceGetMatchingServices(0, match, &iter);
+    if (kr == KERN_SUCCESS) {
+        io_service_t svc;
+        while ((svc = IOIteratorNext(iter))) {
+            io_name_t name;
+            IORegistryEntryGetName(svc, name);
+            if (strcmp(name, "pmgr") == 0) {
+                printf("PMGR IOService found\n");
+                // Walk up to find parent IOService provider
+                io_registry_entry_t parent;
+                kr = IORegistryEntryGetParentEntry(svc, kIOServicePlane, &parent);
+                if (kr == KERN_SUCCESS) {
+                    io_name_t pname;
+                    IORegistryEntryGetName(parent, pname);
+                    printf("PMGR parent: %s\n", pname);
+                    IOObjectRelease(parent);
+                }
 
-    printf("KERNEL READ WORKS!\n");
-    fflush(stdout);
-
-    // Read gPhysBase/gVirtBase
-    uint64_t pair[2] = {0};
-    kread_mach(kernel_task, KBASE + 0x7E40D8, pair, 16);
-    printf("gPhysBase=0x%llX gVirtBase=0x%llX\n",
-        (unsigned long long)pair[0], (unsigned long long)pair[1]);
-    fflush(stdout);
-
-    // Scan __DATA for PMGR 0x20E000000
-    printf("\n=== Scan for PMGR 0x20E000000 ===\n");
-    uint64_t data_base = KBASE + 0x7DC000;
-    uint8_t page[4096];
-    int found = 0;
-    for (uint64_t off = 0; off < 0xA8000 && found < 10; off += 4096) {
-        if (kread_mach(kernel_task, data_base + off, page, 4096) != 0) continue;
-        for (int j = 0; j <= 4096 - 8; j += 8) {
-            uint64_t val;
-            memcpy(&val, page + j, 8);
-            if (val == 0x20E000000ULL) {
-                uint64_t addr = data_base + off + j;
-                printf("PMGR at 0x%llX\n", (unsigned long long)addr);
-                uint64_t ctx[8];
-                kread_mach(kernel_task, addr - 32, ctx, 64);
-                for (int k = 0; k < 8; k++)
-                    printf("  [%+d] 0x%llX%s\n", (k-4)*8,
-                        (unsigned long long)ctx[k], k==4?" <--":"");
-                found++;
+                // Try to get PMGR's IODeviceMemory
+                io_connect_t conn = 0;
+                kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
+                printf("PMGR IOServiceOpen: kr=%d conn=%u\n", kr, conn);
                 fflush(stdout);
             }
+            IOObjectRelease(svc);
         }
+        IOObjectRelease(iter);
     }
 
-    // Scan for IO VAs
-    printf("\n=== Scan for IO VAs (0xFFFFFFF03x) ===\n");
-    int io = 0;
-    for (uint64_t off = 0; off < 0xA8000 && io < 50; off += 4096) {
-        if (kread_mach(kernel_task, data_base + off, page, 4096) != 0) continue;
-        for (int j = 0; j <= 4096 - 8; j += 8) {
-            uint64_t val;
-            memcpy(&val, page + j, 8);
-            if (val >= 0xFFFFFFF030000000ULL && val < 0xFFFFFFF040000000ULL) {
-                printf("  0x%llX -> 0x%llX\n",
-                    (unsigned long long)(data_base + off + j), (unsigned long long)val);
-                io++;
+    // Method 4: Use AppleARMPE IODeviceMemory (this is what checkra1n/palera1n use)
+    printf("\n=== AppleARMPE ===\n");
+    match = IOServiceMatching("AppleARMPE");
+    if (match) {
+        kr = IOServiceGetMatchingServices(0, match, &iter);
+        if (kr == KERN_SUCCESS) {
+            io_service_t svc = IOIteratorNext(iter);
+            if (svc) {
+                io_name_t name;
+                IORegistryEntryGetName(svc, name);
+                printf("Found: %s\n", name);
+                io_connect_t conn = 0;
+                kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
+                printf("IOServiceOpen: kr=%d conn=%u\n", kr, conn);
+                IOObjectRelease(svc);
             }
+            IOObjectRelease(iter);
         }
     }
-
-    // Also PRELINK_DATA
-    printf("\n=== PRELINK_DATA PMGR scan ===\n");
-    uint64_t pld = 0xFFFFFFF01ACF8000ULL;
-    for (uint64_t off = 0; off < 0x140000; off += 4096) {
-        if (kread_mach(kernel_task, pld + off, page, 4096) != 0) continue;
-        for (int j = 0; j <= 4096 - 8; j += 8) {
-            uint64_t val;
-            memcpy(&val, page + j, 8);
-            if (val == 0x20E000000ULL) {
-                uint64_t addr = pld + off + j;
-                printf("PMGR at 0x%llX\n", (unsigned long long)addr);
-                uint64_t ctx[8];
-                kread_mach(kernel_task, addr - 32, ctx, 64);
-                for (int k = 0; k < 8; k++)
-                    printf("  [%+d] 0x%llX%s\n", (k-4)*8,
-                        (unsigned long long)ctx[k], k==4?" <--":"");
-                found++;
-                fflush(stdout);
-            }
-        }
-    }
-
-    // PRELINK_DATA IO VAs
-    printf("\n=== PRELINK_DATA IO VAs ===\n");
-    for (uint64_t off = 0; off < 0x140000 && io < 100; off += 4096) {
-        if (kread_mach(kernel_task, pld + off, page, 4096) != 0) continue;
-        for (int j = 0; j <= 4096 - 8; j += 8) {
-            uint64_t val;
-            memcpy(&val, page + j, 8);
-            if (val >= 0xFFFFFFF030000000ULL && val < 0xFFFFFFF040000000ULL) {
-                printf("  0x%llX -> 0x%llX\n",
-                    (unsigned long long)(pld + off + j), (unsigned long long)val);
-                io++;
-            }
-        }
-    }
-
-    printf("\nTotals: PMGR refs=%d IO VAs=%d\n", found, io);
-    printf("kwrite test: ");
-    // Check if kwrite works (don't actually write)
-    uint8_t test[1];
-    mach_vm_size_t os = 0;
-    kr = mach_vm_read_overwrite(kernel_task, KBASE, 1, (mach_vm_address_t)test, &os);
-    printf("read OK, ");
-    // vm_write needs vm_protect first
-    printf("kwrite will need vm_protect\n");
 
     printf("\nDONE\n");
     return 0;
 }
 CEOF
 
-clang -o /tmp/mkread /tmp/mkread.c -arch arm64 2>&1
+clang -o /tmp/physmap /tmp/physmap.c -framework IOKit -framework CoreFoundation -arch arm64 2>&1
 echo "rc=$?"
 cat > /tmp/ent.plist << 'EEOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -183,13 +173,14 @@ cat > /tmp/ent.plist << 'EEOF'
     <key>com.apple.security.exception.iokit-user-client-class</key>
     <array>
         <string>IOSurfaceRootUserClient</string>
+        <string>AppleARMPEUserClient</string>
     </array>
 </dict>
 </plist>
 EEOF
-ldid -S/tmp/ent.plist /tmp/mkread 2>&1
+ldid -S/tmp/ent.plist /tmp/physmap 2>&1
 echo "run:"
-timeout 60 /tmp/mkread 2>&1
+timeout 15 /tmp/physmap 2>&1
 echo "exit: $?"
 
-sec "DONE25"
+sec "DONE28"
