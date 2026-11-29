@@ -11,6 +11,7 @@ cat > kread2.c << 'CEOF'
 #include <stdlib.h>
 #include <dlfcn.h>
 #include <signal.h>
+#include <unistd.h>
 
 // libkrw plugin interface (from libkrw headers)
 typedef struct {
