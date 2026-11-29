@@ -1,0 +1,22 @@
+Origin: ElleKit Rootless Mirror
+Label: ElleKit Rootless Mirror
+Suite: stable
+Version: 1.0
+Architectures: iphoneos-arm64
+Description: Independent mirror of unchanged ElleKit 1.1.3
+Date: Sun, 29 Nov 2026 05:35:44 GMT
+MD5Sum:
+ 9b7cbb85c96fa2807b1a3166a0987aa0 765 Packages
+ 57a2c5139733fa449763c89100802ca1 483 Packages.gz
+ 5616f268c167fdae9b74d130bf332730 548 Packages.bz2
+ 7c2194db1064699280cedc87f7643173 548 Packages.xz
+SHA1:
+ 2bff94428b0279e9fb709291b5fe90ed7028ea1f 765 Packages
+ 9308dc087568e7a71ccf3d4b1dbbe710a580e8e0 483 Packages.gz
+ 69bb5862d4622d26c04b72f6a80060a0e5f2b0ea 548 Packages.bz2
+ c884fe9227b7fa85761d9951a6ff81b3eb077bd1 548 Packages.xz
+SHA256:
+ 1fac00d42cf04856821d3bee3d5595904ba3ec8c019921b3ca0c2a11565e17cd 765 Packages
+ 92529138bead8cb3d2d156ddbbefa504bcaf63dd353235294b2eba61cbf4269d 483 Packages.gz
+ 28bd4618b403b80fec58513f96afe9285e3309a3fc00b63d1eb3a14a217db449 548 Packages.bz2
+ c6f0de332da93cdbb949c9d6bde589219a04418fa3a4152e9bceccc8fdf479fc 548 Packages.xz
