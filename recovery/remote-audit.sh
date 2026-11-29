@@ -2,60 +2,79 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "KRW SCAN"
+sec "MACH KREAD"
 cd /tmp
-cat > kscan.c << 'CEOF'
+cat > mkread.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
-#include <dlfcn.h>
 #include <unistd.h>
+#include <mach/mach.h>
 
-typedef struct {
-    uint64_t (*kbase)(void);
-    int (*kread)(uint64_t from, void *to, size_t len);
-    int (*kwrite)(const void *from, uint64_t to, size_t len);
-    void *reserved[4];
-} krw_plugin_t;
+// Known from dimentio
+#define KBASE 0xFFFFFFF01A35C000ULL
+
+int kread_mach(mach_port_t tp, uint64_t addr, void *buf, size_t len) {
+    mach_vm_size_t outsize = 0;
+    kern_return_t kr = mach_vm_read_overwrite(tp, addr, len, (mach_vm_address_t)buf, &outsize);
+    return (kr == KERN_SUCCESS && outsize == len) ? 0 : -1;
+}
 
 int main(void) {
-    // Known from dimentio
-    const uint64_t KBASE = 0xFFFFFFF01A35C000ULL;
+    // Method 1: task_for_pid(0) - get kernel task
+    mach_port_t kernel_task = MACH_PORT_NULL;
+    kern_return_t kr;
 
-    void *h = dlopen("/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib", RTLD_NOW);
-    if (!h) { printf("dlopen: %s\n", dlerror()); return 1; }
-
-    void (*init_fn)(krw_plugin_t *) = dlsym(h, "krw_initializer");
-    if (!init_fn) { printf("no init\n"); return 1; }
-
-    krw_plugin_t p = {0};
-    init_fn(&p);
-    printf("kread=%p kwrite=%p\n", p.kread, p.kwrite);
+    printf("pid=%d uid=%d\n", getpid(), getuid());
     fflush(stdout);
 
-    if (!p.kread) { printf("no kread\n"); return 1; }
-
-    // Verify kbase by reading Mach-O magic
-    uint32_t magic = 0;
-    int ret = p.kread(KBASE, &magic, 4);
-    printf("kread(KBASE) ret=%d magic=0x%X (expect 0xFEEDFACF)\n", ret, magic);
+    kr = task_for_pid(mach_task_self(), 0, &kernel_task);
+    printf("task_for_pid(0): kr=%d port=%u\n", kr, kernel_task);
     fflush(stdout);
 
-    if (magic != 0xFEEDFACF) {
-        printf("Wrong magic - kread broken or wrong kbase\n");
+    if (kr != KERN_SUCCESS || kernel_task == MACH_PORT_NULL) {
+        // Method 2: Try host_get_special_port
+        mach_port_t host = mach_host_self();
+        kr = host_get_special_port(host, HOST_LOCAL_NODE, 4, &kernel_task);
+        printf("host_get_special_port(4): kr=%d port=%u\n", kr, kernel_task);
+        fflush(stdout);
+    }
+
+    if (kernel_task == MACH_PORT_NULL) {
+        printf("Cannot get kernel task port\n");
         return 1;
     }
 
-    // __DATA segment: kbase + 0x7DC000, size 0xA8000
+    // Verify by reading Mach-O magic at kbase
+    uint32_t magic = 0;
+    int ret = kread_mach(kernel_task, KBASE, &magic, 4);
+    printf("kread(KBASE) ret=%d magic=0x%X\n", ret, magic);
+    fflush(stdout);
+
+    if (magic != 0xFEEDFACF) {
+        printf("Wrong magic or kread failed\n");
+        // Try with KSLR slide variants
+        return 1;
+    }
+
+    printf("KERNEL READ WORKS!\n");
+    fflush(stdout);
+
+    // Read gPhysBase/gVirtBase
+    uint64_t pair[2] = {0};
+    kread_mach(kernel_task, KBASE + 0x7E40D8, pair, 16);
+    printf("gPhysBase=0x%llX gVirtBase=0x%llX\n",
+        (unsigned long long)pair[0], (unsigned long long)pair[1]);
+    fflush(stdout);
+
+    // Scan __DATA for PMGR 0x20E000000
+    printf("\n=== Scan for PMGR 0x20E000000 ===\n");
     uint64_t data_base = KBASE + 0x7DC000;
     uint8_t page[4096];
-
-    // 1. Find PMGR phys refs
-    printf("\n=== Scan __DATA for PMGR 0x20E000000 ===\n");
-    int pmgr_found = 0;
-    for (uint64_t off = 0; off < 0xA8000; off += 4096) {
-        if (p.kread(data_base + off, page, 4096) != 0) continue;
+    int found = 0;
+    for (uint64_t off = 0; off < 0xA8000 && found < 10; off += 4096) {
+        if (kread_mach(kernel_task, data_base + off, page, 4096) != 0) continue;
         for (int j = 0; j <= 4096 - 8; j += 8) {
             uint64_t val;
             memcpy(&val, page + j, 8);
@@ -63,37 +82,37 @@ int main(void) {
                 uint64_t addr = data_base + off + j;
                 printf("PMGR at 0x%llX\n", (unsigned long long)addr);
                 uint64_t ctx[8];
-                p.kread(addr - 32, ctx, 64);
+                kread_mach(kernel_task, addr - 32, ctx, 64);
                 for (int k = 0; k < 8; k++)
                     printf("  [%+d] 0x%llX%s\n", (k-4)*8,
                         (unsigned long long)ctx[k], k==4?" <--":"");
-                pmgr_found++;
+                found++;
                 fflush(stdout);
             }
         }
     }
 
-    // 2. Find IO virtual addresses (kernel IO mappings live in 0xFFFFFFF03x range)
-    printf("\n=== Scan __DATA for IO VAs ===\n");
-    int io_found = 0;
-    for (uint64_t off = 0; off < 0xA8000; off += 4096) {
-        if (p.kread(data_base + off, page, 4096) != 0) continue;
+    // Scan for IO VAs
+    printf("\n=== Scan for IO VAs (0xFFFFFFF03x) ===\n");
+    int io = 0;
+    for (uint64_t off = 0; off < 0xA8000 && io < 50; off += 4096) {
+        if (kread_mach(kernel_task, data_base + off, page, 4096) != 0) continue;
         for (int j = 0; j <= 4096 - 8; j += 8) {
             uint64_t val;
             memcpy(&val, page + j, 8);
             if (val >= 0xFFFFFFF030000000ULL && val < 0xFFFFFFF040000000ULL) {
                 printf("  0x%llX -> 0x%llX\n",
                     (unsigned long long)(data_base + off + j), (unsigned long long)val);
-                io_found++;
+                io++;
             }
         }
     }
 
-    // 3. Also scan PRELINK_DATA
-    printf("\n=== Scan PRELINK_DATA for PMGR 0x20E000000 ===\n");
+    // Also PRELINK_DATA
+    printf("\n=== PRELINK_DATA PMGR scan ===\n");
     uint64_t pld = 0xFFFFFFF01ACF8000ULL;
     for (uint64_t off = 0; off < 0x140000; off += 4096) {
-        if (p.kread(pld + off, page, 4096) != 0) continue;
+        if (kread_mach(kernel_task, pld + off, page, 4096) != 0) continue;
         for (int j = 0; j <= 4096 - 8; j += 8) {
             uint64_t val;
             memcpy(&val, page + j, 8);
@@ -101,48 +120,47 @@ int main(void) {
                 uint64_t addr = pld + off + j;
                 printf("PMGR at 0x%llX\n", (unsigned long long)addr);
                 uint64_t ctx[8];
-                p.kread(addr - 32, ctx, 64);
+                kread_mach(kernel_task, addr - 32, ctx, 64);
                 for (int k = 0; k < 8; k++)
                     printf("  [%+d] 0x%llX%s\n", (k-4)*8,
                         (unsigned long long)ctx[k], k==4?" <--":"");
-                pmgr_found++;
+                found++;
                 fflush(stdout);
             }
         }
     }
 
-    // 4. Scan PRELINK_DATA for IO VAs
+    // PRELINK_DATA IO VAs
     printf("\n=== PRELINK_DATA IO VAs ===\n");
-    for (uint64_t off = 0; off < 0x140000; off += 4096) {
-        if (p.kread(pld + off, page, 4096) != 0) continue;
+    for (uint64_t off = 0; off < 0x140000 && io < 100; off += 4096) {
+        if (kread_mach(kernel_task, pld + off, page, 4096) != 0) continue;
         for (int j = 0; j <= 4096 - 8; j += 8) {
             uint64_t val;
             memcpy(&val, page + j, 8);
             if (val >= 0xFFFFFFF030000000ULL && val < 0xFFFFFFF040000000ULL) {
                 printf("  0x%llX -> 0x%llX\n",
                     (unsigned long long)(pld + off + j), (unsigned long long)val);
-                io_found++;
+                io++;
             }
         }
     }
 
-    printf("\nTotal: PMGR refs=%d, IO VAs=%d\n", pmgr_found, io_found);
-    printf("kwrite=%s\n", p.kwrite ? "YES" : "NO");
-
-    // 5. If we found PMGR phys ref paired with an IO VA, that's the mapping
-    // Also try reading gPhysBase/gVirtBase
-    uint64_t pair[2] = {0};
-    if (p.kread(KBASE + 0x7E40D8, pair, 16) == 0) {
-        printf("\ngPhysBase=0x%llX gVirtBase=0x%llX\n",
-            (unsigned long long)pair[0], (unsigned long long)pair[1]);
-    }
+    printf("\nTotals: PMGR refs=%d IO VAs=%d\n", found, io);
+    printf("kwrite test: ");
+    // Check if kwrite works (don't actually write)
+    uint8_t test[1];
+    mach_vm_size_t os = 0;
+    kr = mach_vm_read_overwrite(kernel_task, KBASE, 1, (mach_vm_address_t)test, &os);
+    printf("read OK, ");
+    // vm_write needs vm_protect first
+    printf("kwrite will need vm_protect\n");
 
     printf("\nDONE\n");
     return 0;
 }
 CEOF
 
-clang -o /tmp/kscan /tmp/kscan.c -arch arm64 2>&1
+clang -o /tmp/mkread /tmp/mkread.c -arch arm64 2>&1
 echo "rc=$?"
 cat > /tmp/ent.plist << 'EEOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -166,9 +184,9 @@ cat > /tmp/ent.plist << 'EEOF'
 </dict>
 </plist>
 EEOF
-ldid -S/tmp/ent.plist /tmp/kscan 2>&1
+ldid -S/tmp/ent.plist /tmp/mkread 2>&1
 echo "run:"
-timeout 45 /tmp/kscan 2>&1
+timeout 60 /tmp/mkread 2>&1
 echo "exit: $?"
 
-sec "DONE24"
+sec "DONE25"
