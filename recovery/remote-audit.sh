@@ -2,211 +2,182 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "DEPLOY59: GPU OVERCLOCK VIA DYLD_INSERT"
+sec "DEPLOY60: task_for_pid(0) kernel R/W"
 
-# Build the overclock dylib
-cat > /tmp/oc_gpu.c << 'CEOF'
+cat > /tmp/oc_tfp0.c << 'CEOF'
 #include <stdio.h>
 #include <mach/mach.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <dlfcn.h>
-#include <string.h>
 
 static int ofd;
-static uint64_t (*kread64_fn)(uint64_t);
-static int (*kwrite32_fn)(uint64_t, uint32_t);
-static uint64_t (*kwrite64_fn)(uint64_t, uint64_t);
+
+static uint64_t kread64(mach_port_t tfp0, uint64_t addr) {
+    uint64_t val = 0;
+    vm_size_t sz = 8;
+    kern_return_t kr = vm_read_overwrite(tfp0, addr, 8, (vm_address_t)&val, &sz);
+    if (kr != 0) return 0xDEAD000000000000ULL | kr;
+    return val;
+}
+
+static uint32_t kread32(mach_port_t tfp0, uint64_t addr) {
+    uint32_t val = 0;
+    vm_size_t sz = 4;
+    kern_return_t kr = vm_read_overwrite(tfp0, addr, 4, (vm_address_t)&val, &sz);
+    if (kr != 0) return 0xDEAD0000 | kr;
+    return val;
+}
+
+static kern_return_t kwrite32(mach_port_t tfp0, uint64_t addr, uint32_t val) {
+    return vm_write(tfp0, addr, (vm_address_t)&val, 4);
+}
 
 #define KBASE    0xFFFFFFF01A35C000ULL
 #define KERNPROC 0xFFFFFFF01A486978ULL
 
-// Scan kernel data segment for gPhysBase/gVirtBase
-// These are typically near each other in the __DATA segment
-// gPhysBase holds the physical base (usually 0x800000000 on A9)
-// gVirtBase holds the corresponding virtual address
-static int find_phys_virt_base(uint64_t *phys_base, uint64_t *virt_base) {
-    // Strategy: scan kernel DATA region for values that look like physical/virtual bases
-    // Physical base is typically 0x800000000 (or similar DRAM base)
-    // Virtual base is typically 0xFFFFFFF0xxxxxxxx
-
-    // The kernel text starts at kbase. Data segment is after text.
-    // From deploy57: sec_text_addr=0xFFFFFFF00714C000, sec_text_sz=0x685DA0
-    // So data starts around 0xFFFFFFF00714C000 + 0x685DA0 = 0xFFFFFFF00D7A9DA0
-    // But let's search a known region. gPhysBase/gVirtBase are in __DATA.__common
-    // typically around kbase + 0x900000 to kbase + 0xC00000
-
-    // Actually, search the region from kbase+0x700000 (after text) for 8 consecutive bytes
-    // where the value looks like 0x800XXXXXX (physical DRAM base)
-    uint64_t search_start = KBASE + 0x800000;
-    uint64_t search_end = KBASE + 0x1200000;
-
-    dprintf(ofd, "Scanning 0x%llx - 0x%llx for gPhysBase...\n",
-            (unsigned long long)search_start, (unsigned long long)search_end);
-
-    for (uint64_t addr = search_start; addr < search_end; addr += 8) {
-        uint64_t val = kread64_fn(addr);
-        // Look for physical base: typically 0x800000000 on iPhone 6s
-        if (val >= 0x800000000ULL && val <= 0x900000000ULL && (val & 0xFFFFF) == 0) {
-            // Check if next 8 bytes look like a virtual base (0xFFFFFFF0xxxxxxxx)
-            uint64_t next = kread64_fn(addr + 8);
-            if ((next & 0xFFFFFFFF00000000ULL) == 0xFFFFFFF000000000ULL) {
-                dprintf(ofd, "FOUND: addr=0x%llx gPhysBase=0x%llx gVirtBase=0x%llx\n",
-                        (unsigned long long)addr,
-                        (unsigned long long)val,
-                        (unsigned long long)next);
-                *phys_base = val;
-                *virt_base = next;
-                return 0;
-            }
-        }
-    }
-
-    // Second scan: also try looking for gVirtBase first (it has a recognizable pattern)
-    for (uint64_t addr = search_start; addr < search_end; addr += 8) {
-        uint64_t val = kread64_fn(addr);
-        if ((val & 0xFFFFFFFF00000000ULL) == 0xFFFFFFF000000000ULL &&
-            (val & 0xFFF) == 0) {
-            uint64_t prev = kread64_fn(addr - 8);
-            if (prev >= 0x800000000ULL && prev <= 0x900000000ULL && (prev & 0xFFFFF) == 0) {
-                dprintf(ofd, "FOUND(rev): addr=0x%llx gPhysBase=0x%llx gVirtBase=0x%llx\n",
-                        (unsigned long long)(addr-8),
-                        (unsigned long long)prev,
-                        (unsigned long long)val);
-                *phys_base = prev;
-                *virt_base = val;
-                return 0;
-            }
-        }
-    }
-
-    return -1;
-}
-
 __attribute__((constructor))
-void oc_gpu_main(void) {
+void oc_main(void) {
     ofd = open("/var/jb/oc_result.txt", O_WRONLY|O_CREAT|O_TRUNC, 0644);
     if (ofd < 0) return;
 
-    dprintf(ofd, "=== GPU OVERCLOCK (pid=%d) ===\n", getpid());
+    dprintf(ofd, "=== DEPLOY60: task_for_pid(0) (pid=%d) ===\n", getpid());
 
-    // Load libjailbreak for kread64/kwrite64
-    void *jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
-    if (!jb) {
-        dprintf(ofd, "FAIL: no libjailbreak: %s\n", dlerror());
+    mach_port_t host = mach_host_self();
+    dprintf(ofd, "host=0x%x\n", host);
+
+    // Get kernel task port via task_for_pid(0)
+    mach_port_t tfp0 = MACH_PORT_NULL;
+    kern_return_t kr = task_for_pid(mach_task_self(), 0, &tfp0);
+    dprintf(ofd, "task_for_pid(0): kr=%d tfp0=0x%x\n", kr, tfp0);
+
+    if (kr != 0 || tfp0 == MACH_PORT_NULL) {
+        // Try processor_set route to get kernel task
+        mach_port_t pset = MACH_PORT_NULL, pset_priv = MACH_PORT_NULL;
+        host_processor_set_priv(host, pset, &pset_priv);
+
+        // Try host_get_special_port for ports 0-20
+        dprintf(ofd, "Scanning special ports...\n");
+        for (int i = 0; i <= 20; i++) {
+            mach_port_t p = MACH_PORT_NULL;
+            kr = host_get_special_port(host, 0, i, &p);
+            if (kr == 0 && p != MACH_PORT_NULL) {
+                dprintf(ofd, "  special(%d)=0x%x", i, p);
+                // Try reading kernel memory with this port
+                uint64_t v = 0;
+                vm_size_t sz = 8;
+                kern_return_t rkr = vm_read_overwrite(p, KBASE, 8, (vm_address_t)&v, &sz);
+                dprintf(ofd, " vm_read(kbase)=kr%d:0x%llx", rkr, (unsigned long long)v);
+                if (rkr == 0 && v == 0x100000cfeedfacfULL) {
+                    dprintf(ofd, " <<< KERNEL TASK!");
+                    tfp0 = p;
+                }
+                dprintf(ofd, "\n");
+            }
+        }
+
+        // Also try task_for_pid with PID 1 (launchd)
+        mach_port_t t1 = MACH_PORT_NULL;
+        kr = task_for_pid(mach_task_self(), 1, &t1);
+        dprintf(ofd, "task_for_pid(1): kr=%d port=0x%x\n", kr, t1);
+    }
+
+    if (tfp0 == MACH_PORT_NULL) {
+        dprintf(ofd, "FAIL: no kernel task port found\n");
         close(ofd);
         return;
     }
 
-    kread64_fn = dlsym(jb, "kread64");
-    kwrite64_fn = dlsym(jb, "kwrite64");
-    kwrite32_fn = dlsym(jb, "kwrite32");
+    // Verify kernel read
+    uint64_t magic = kread64(tfp0, KBASE);
+    dprintf(ofd, "kbase=0x%llx (expect 0x100000cfeedfacf)\n", (unsigned long long)magic);
 
-    // Also get physread/physwrite
-    uint64_t (*physread64)(uint64_t) = dlsym(jb, "physread64");
-    void (*physwrite64)(uint64_t, uint64_t) = dlsym(jb, "physwrite64");
-    void (*physwrite32)(uint64_t, uint32_t) = dlsym(jb, "physwrite32");
-
-    dprintf(ofd, "kread64=%p kwrite64=%p kwrite32=%p\n", kread64_fn, kwrite64_fn, kwrite32_fn);
-    dprintf(ofd, "physread64=%p physwrite64=%p physwrite32=%p\n", physread64, physwrite64, physwrite32);
-
-    // Verify kread64 works
-    uint64_t magic = kread64_fn(KBASE);
-    dprintf(ofd, "kbase_magic=0x%llx\n", (unsigned long long)magic);
     if (magic != 0x100000cfeedfacfULL) {
-        dprintf(ofd, "FAIL: kread64 not working (expected 0x100000cfeedfacf)\n");
+        dprintf(ofd, "FAIL: kernel read verification failed\n");
         close(ofd);
         return;
     }
-    dprintf(ofd, "kread64 VERIFIED!\n");
+    dprintf(ofd, "KERNEL R/W VERIFIED!\n\n");
 
-    // Test kwrite64 - read a value, write it back (safe NOP write)
-    uint64_t test_addr = KERNPROC;
-    uint64_t test_val = kread64_fn(test_addr);
-    dprintf(ofd, "kernproc=0x%llx\n", (unsigned long long)test_val);
-
-    // Find gPhysBase and gVirtBase
+    // Find gPhysBase/gVirtBase by scanning kernel data
     uint64_t gPhysBase = 0, gVirtBase = 0;
-    int rc = find_phys_virt_base(&gPhysBase, &gVirtBase);
-    if (rc != 0) {
-        dprintf(ofd, "FAIL: could not find gPhysBase/gVirtBase\n");
 
-        // Try physread64 directly for PMGR registers
-        // Even if 0 was returned before, let's try with specific PMGR offsets
-        // PMGR clock regs for GPU (SGX) are typically at PMGR+0x50000 area
-        dprintf(ofd, "Trying physread64 for PMGR offsets...\n");
-        if (physread64) {
-            // S8000 PMGR GPU clock register is typically at:
-            // PMGR_BASE + PS_GFX offset
-            uint64_t pmgr_phys = 0x20E000000ULL;
-            for (int off = 0; off < 0x100; off += 4) {
-                uint64_t v = physread64(pmgr_phys + off);
-                if (v != 0) {
-                    dprintf(ofd, "pmgr+0x%x = 0x%llx\n", off, (unsigned long long)v);
+    // Scan kernel data region
+    // text: 0xFFFFFFF00714C000, size 0x685DA0
+    // data should start around 0xFFFFFFF00D7A9DA0 or later
+    // But gPhysBase/gVirtBase could be in __DATA_CONST or __DATA
+    // Let's scan from kbase+0x700000 to kbase+0x1200000
+    uint64_t scan_start = KBASE + 0x800000;
+    uint64_t scan_end = KBASE + 0x1200000;
+    dprintf(ofd, "Scanning for gPhysBase in 0x%llx..0x%llx\n",
+            (unsigned long long)scan_start, (unsigned long long)scan_end);
+
+    for (uint64_t a = scan_start; a < scan_end; a += 8) {
+        uint64_t v = kread64(tfp0, a);
+        if (v >= 0x800000000ULL && v <= 0x900000000ULL && (v & 0x3FFF) == 0) {
+            uint64_t nv = kread64(tfp0, a + 8);
+            if ((nv >> 32) == 0xFFFFFFF0 && (nv & 0x3FFF) == 0) {
+                dprintf(ofd, "CANDIDATE: 0x%llx => phys=0x%llx virt=0x%llx\n",
+                        (unsigned long long)a, (unsigned long long)v, (unsigned long long)nv);
+                if (gPhysBase == 0) {
+                    gPhysBase = v;
+                    gVirtBase = nv;
                 }
             }
-            // Also check the GPU PS register area (around 0x50000-0x58000)
-            for (uint64_t off = 0x50000; off < 0x58000; off += 0x1000) {
-                uint64_t v = physread64(pmgr_phys + off);
-                dprintf(ofd, "pmgr+0x%llx = 0x%llx\n", (unsigned long long)off, (unsigned long long)v);
-            }
-            // Memory clock area at 0x68000
-            uint64_t v = physread64(pmgr_phys + 0x68000);
-            dprintf(ofd, "pmgr+0x68000 = 0x%llx\n", (unsigned long long)v);
         }
+    }
 
+    if (gPhysBase == 0) {
+        dprintf(ofd, "FAIL: gPhysBase not found\n");
         close(ofd);
         return;
     }
 
-    dprintf(ofd, "gPhysBase=0x%llx gVirtBase=0x%llx\n",
+    dprintf(ofd, "\ngPhysBase=0x%llx gVirtBase=0x%llx\n",
             (unsigned long long)gPhysBase, (unsigned long long)gVirtBase);
 
-    // Convert PMGR physical address to virtual
-    // virt = phys - gPhysBase + gVirtBase
+    // Map PMGR physical to virtual
     uint64_t pmgr_phys = 0x20E000000ULL;
     uint64_t pmgr_virt = pmgr_phys - gPhysBase + gVirtBase;
-    dprintf(ofd, "PMGR phys=0x%llx virt=0x%llx\n",
+    dprintf(ofd, "PMGR: phys=0x%llx virt=0x%llx\n\n",
             (unsigned long long)pmgr_phys, (unsigned long long)pmgr_virt);
 
-    // Read some PMGR registers to verify mapping
-    dprintf(ofd, "\n--- PMGR REGISTER DUMP ---\n");
-    for (int off = 0; off < 0x20; off += 4) {
-        // kread64 reads 8 bytes, but PMGR regs are 32-bit
-        uint64_t v = kread64_fn(pmgr_virt + off);
-        dprintf(ofd, "PMGR+0x%02x = 0x%llx\n", off, (unsigned long long)v);
+    // Dump PMGR header
+    dprintf(ofd, "--- PMGR HEADER ---\n");
+    for (int off = 0; off < 0x40; off += 4) {
+        uint32_t v = kread32(tfp0, pmgr_virt + off);
+        dprintf(ofd, "PMGR+0x%03x = 0x%08x\n", off, v);
     }
 
-    // Read GPU (SGX) power state register
-    // On S8000, SGX PS register is in the PMGR PS block
-    // Look for it in the typical PS range (0x50000-0x58000)
-    dprintf(ofd, "\n--- GPU PS REGISTERS ---\n");
-    for (uint64_t off = 0x50000; off < 0x58100; off += 0x8) {
-        uint64_t v = kread64_fn(pmgr_virt + off);
-        if (v != 0) {
-            dprintf(ofd, "PMGR+0x%05llx = 0x%llx\n", (unsigned long long)off, (unsigned long long)v);
-        }
-    }
-
-    // Memory clock register at PMGR+0x68000
-    dprintf(ofd, "\n--- MEMORY CLK ---\n");
-    for (uint64_t off = 0x68000; off < 0x68020; off += 8) {
-        uint64_t v = kread64_fn(pmgr_virt + off);
-        dprintf(ofd, "PMGR+0x%05llx = 0x%llx\n", (unsigned long long)off, (unsigned long long)v);
-    }
-
-    // SGX registers (GPU MMIO) at 0x201000000 (phys)
+    // SGX (GPU) MMIO at physical 0x201000000
     uint64_t sgx_phys = 0x201000000ULL;
     uint64_t sgx_virt = sgx_phys - gPhysBase + gVirtBase;
-    dprintf(ofd, "\n--- SGX GPU REGS (0x201000000) ---\n");
-    dprintf(ofd, "sgx_virt=0x%llx\n", (unsigned long long)sgx_virt);
-    // Read GPU ID and status registers
-    for (int off = 0; off < 0x40; off += 8) {
-        uint64_t v = kread64_fn(sgx_virt + off);
+    dprintf(ofd, "\n--- SGX GPU MMIO ---\n");
+    dprintf(ofd, "SGX: phys=0x%llx virt=0x%llx\n",
+            (unsigned long long)sgx_phys, (unsigned long long)sgx_virt);
+    for (int off = 0; off < 0x100; off += 4) {
+        uint32_t v = kread32(tfp0, sgx_virt + off);
         if (v != 0) {
-            dprintf(ofd, "SGX+0x%02x = 0x%llx\n", off, (unsigned long long)v);
+            dprintf(ofd, "SGX+0x%03x = 0x%08x\n", off, v);
         }
+    }
+
+    // GPU perf state controller regs (SGX second region at 0x201E00000)
+    uint64_t sgx2_phys = 0x201E00000ULL;
+    uint64_t sgx2_virt = sgx2_phys - gPhysBase + gVirtBase;
+    dprintf(ofd, "\n--- SGX PERF STATE REGS (0x201E00000) ---\n");
+    for (int off = 0; off < 0x100; off += 4) {
+        uint32_t v = kread32(tfp0, sgx2_virt + off);
+        if (v != 0) {
+            dprintf(ofd, "SGX2+0x%03x = 0x%08x\n", off, v);
+        }
+    }
+
+    // Memory clock at PMGR+0x68000
+    dprintf(ofd, "\n--- MEM CLK (PMGR+0x68000) ---\n");
+    for (int off = 0; off < 0x40; off += 4) {
+        uint32_t v = kread32(tfp0, pmgr_virt + 0x68000 + off);
+        dprintf(ofd, "PMGR+0x%05x = 0x%08x\n", 0x68000 + off, v);
     }
 
     dprintf(ofd, "\n=== DONE ===\n");
@@ -214,7 +185,7 @@ void oc_gpu_main(void) {
 }
 CEOF
 
-clang -shared -o /tmp/oc_gpu.dylib /tmp/oc_gpu.c -arch arm64 \
+clang -shared -o /tmp/oc_tfp0.dylib /tmp/oc_tfp0.c -arch arm64 \
   -Wno-deprecated-declarations -O2 2>&1
 echo "compile=$?"
 
@@ -229,20 +200,24 @@ cat > /tmp/ent.plist << 'ENTEOF'
     <false/>
     <key>get-task-allow</key>
     <true/>
+    <key>task_for_pid-allow</key>
+    <true/>
+    <key>com.apple.system-task-ports</key>
+    <true/>
 </dict>
 </plist>
 ENTEOF
 
-ldid -S/tmp/ent.plist /tmp/oc_gpu.dylib 2>&1
+ldid -S/tmp/ent.plist /tmp/oc_tfp0.dylib 2>&1
 echo "sign=$?"
-cp /tmp/oc_gpu.dylib /var/jb/oc_gpu.dylib
+cp /tmp/oc_tfp0.dylib /var/jb/oc_tfp0.dylib
 rm -f /var/jb/oc_result.txt
 
-sec "RUNNING OVERCLOCK RECON"
-DYLD_INSERT_LIBRARIES=/var/jb/oc_gpu.dylib /var/jb/usr/bin/dimentio 2>&1 | head -5
+sec "RUNNING"
+DYLD_INSERT_LIBRARIES=/var/jb/oc_tfp0.dylib /var/jb/usr/bin/dimentio 2>&1 | head -5
 echo "exit=$?"
 
 sec "RESULTS"
 cat /var/jb/oc_result.txt 2>/dev/null || echo "(no result)"
 
-sec "DONE59"
+sec "DONE60"
