@@ -4,88 +4,38 @@ on:
   workflow_dispatch:
   push:
     branches: [temp/iphone-ssh-check-20261128]
-    paths: ['.github/workflows/iphone-tailscale-ssh.yml']
+    paths: [.github/workflows/iphone-tailscale-ssh.yml]
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
-  resolve-environment:
-    name: Resolve secret environment
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    outputs:
-      environment_name: ${{ steps.resolve.outputs.environment_name }}
-    steps:
-      - name: Resolve environment ID
-        id: resolve
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_ENVIRONMENT_ID: "18728387881"
-        run: |
-          set -euo pipefail
-          curl --fail --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/environments?per_page=100" \
-            > environments.json
-          environment_name="$({
-            python3 - "$TARGET_ENVIRONMENT_ID" <<'PY'
-          import json, sys
-          target_id = int(sys.argv[1])
-          with open("environments.json", "r", encoding="utf-8") as handle:
-              payload = json.load(handle)
-          for environment in payload.get("environments", []):
-              if int(environment.get("id", -1)) == target_id:
-                  print(environment["name"])
-                  raise SystemExit(0)
-          raise SystemExit(1)
-          PY
-          } || true)"
-          if [ -z "$environment_name" ]; then
-            echo "Could not resolve GitHub environment ID $TARGET_ENVIRONMENT_ID" >&2
-            exit 1
-          fi
-          echo "environment_name=$environment_name" >> "$GITHUB_OUTPUT"
-
-  connection-check:
-    needs: resolve-environment
+  inspect:
+    runs-on: ubuntu-24.04
     environment:
-      name: ${{ needs.resolve-environment.outputs.environment_name }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
+      name: TAILSCALE_AUTHKEY-
+    timeout-minutes: 12
     steps:
-      - name: Install Tailscale and SSH client
-        run: |
-          set -euo pipefail
-          curl -fsSL https://tailscale.com/install.sh | sh
-          sudo apt-get install -y sshpass
-          sudo systemctl start tailscaled
-      - name: Join tailnet and verify SSH
+      - uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+      - name: Verify iPhone SSH authentication
         env:
-          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+          HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
-          TARGET: 100.96.37.124
+        shell: bash
         run: |
           set -euo pipefail
-          test -n "$TS_AUTHKEY" && test -n "$SSHPASS"
-          echo "secrets_present=yes"
-          sudo systemctl restart tailscaled
-          sleep 3
-          sudo tailscale up --auth-key="$TS_AUTHKEY" --hostname="iphone-ssh-check-$GITHUB_RUN_ID" --accept-dns=false --accept-routes=false --reset --timeout=30s
-          echo "tailnet_join=success"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends sshpass openssh-client >/dev/null
           mkdir -p "$HOME/.ssh"
-          chmod 700 "$HOME/.ssh"
-          for attempt in $(seq 1 5); do
-            if ssh-keyscan -T 8 -p 22 "$TARGET" > "$HOME/.ssh/known_hosts" 2>/dev/null && test -s "$HOME/.ssh/known_hosts"; then break; fi
+          chmod 0700 "$HOME/.ssh"
+          for attempt in $(seq 1 10); do
+            if ssh-keyscan -T 8 -H "$HOST" > "$HOME/.ssh/known_hosts" 2>/dev/null && [ -s "$HOME/.ssh/known_hosts" ]; then break; fi
+            sudo tailscale ping --timeout=5s --c 1 "$HOST" || true
             sleep 5
           done
-          test -s "$HOME/.ssh/known_hosts" || { echo "ssh_port_unreachable"; exit 1; }
-          echo "ssh_port=reachable"
-          chmod 600 "$HOME/.ssh/known_hosts"
-          sshpass -e ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o LogLevel=ERROR "mobile@$TARGET" 'test "$(id -un)" = mobile && printf "iphone_ssh_authenticated=success\n"'
-      - name: Leave tailnet
-        if: always()
-        run: sudo tailscale logout >/dev/null 2>&1 || true
+          test -s "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/known_hosts"
+          opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'id -un; sysctl -n hw.machine; echo iphone_ssh_authenticated=success'
