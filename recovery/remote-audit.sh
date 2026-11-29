@@ -11,6 +11,7 @@ cat > mkread.c << 'CEOF'
 #include <stdlib.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 
 // Known from dimentio
 #define KBASE 0xFFFFFFF01A35C000ULL
