@@ -2,115 +2,123 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "DEPLOY61: Post-init tfp0 + targeted gPhysBase scan"
+sec "DEPLOY62: atexit hook for post-init kernel R/W"
 
-cat > /tmp/oc61.c << 'CEOF'
+cat > /tmp/oc62.c << 'CEOF'
 #include <stdio.h>
 #include <mach/mach.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <dlfcn.h>
-#include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
 
-static void *oc_thread(void *arg) {
-    // Wait for dimentio to finish initializing
-    usleep(500000); // 500ms
-
+static void oc_atexit(void) {
     int fd = open("/var/jb/oc_result.txt", O_WRONLY|O_CREAT|O_TRUNC, 0644);
-    if (fd < 0) return NULL;
+    if (fd < 0) return;
 
-    dprintf(fd, "=== DEPLOY61 (pid=%d) ===\n", getpid());
+    dprintf(fd, "=== DEPLOY62 atexit (pid=%d) ===\n", getpid());
 
-    mach_port_t host = mach_host_self();
-    dprintf(fd, "host=0x%x\n", host);
+    // Try libjailbreak - dimentio should be fully initialized now
+    void *jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
+    uint64_t (*kr64)(uint64_t) = NULL;
+    uint64_t (*pr64)(uint64_t) = NULL;
+    void (*pw64)(uint64_t, uint64_t) = NULL;
+    uint32_t (*pr32)(uint64_t) = NULL;
+    void (*pw32)(uint64_t, uint32_t) = NULL;
+    int have_krw = 0;
 
-    // After dimentio init, try task_for_pid(0)
+    if (jb) {
+        kr64 = dlsym(jb, "kread64");
+        pr64 = dlsym(jb, "physread64");
+        pw64 = dlsym(jb, "physwrite64");
+        pr32 = dlsym(jb, "physread32");
+        pw32 = dlsym(jb, "physwrite32");
+        dprintf(fd, "jb: kr64=%p pr64=%p pw64=%p pr32=%p pw32=%p\n",
+                kr64, pr64, pw64, pr32, pw32);
+
+        if (kr64) {
+            uint64_t v = kr64(0xFFFFFFF01A35C000ULL);
+            dprintf(fd, "kread64(kbase)=0x%llx %s\n", (unsigned long long)v,
+                    v == 0x100000cfeedfacfULL ? "WORKS" : "BROKEN");
+            if (v == 0x100000cfeedfacfULL) have_krw = 1;
+        }
+    }
+
+    // Also try task_for_pid(0) now that dimentio ran
     mach_port_t tfp0 = MACH_PORT_NULL;
     kern_return_t kr = task_for_pid(mach_task_self(), 0, &tfp0);
     dprintf(fd, "task_for_pid(0): kr=%d port=0x%x\n", kr, tfp0);
 
-    // Also try special ports again (dimentio may have registered one)
-    for (int i = 0; i <= 20; i++) {
-        mach_port_t p = MACH_PORT_NULL;
-        kr = host_get_special_port(host, 0, i, &p);
-        if (kr == 0 && p != MACH_PORT_NULL) {
-            // Quick test: try reading kbase
-            uint64_t v = 0;
-            vm_size_t sz = 8;
-            kern_return_t rkr = vm_read_overwrite(p, 0xFFFFFFF01A35C000ULL, 8, (vm_address_t)&v, &sz);
-            if (rkr == 0 && v != 0) {
-                dprintf(fd, "special(%d)=0x%x vm_read=0x%llx %s\n", i, p,
-                        (unsigned long long)v,
-                        v == 0x100000cfeedfacfULL ? "<<< KERNEL!" : "");
-                if (v == 0x100000cfeedfacfULL) tfp0 = p;
-            }
-        }
-    }
-
-    // Try libjailbreak after dimentio init
-    void *jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
-    if (jb) {
-        uint64_t (*kr64)(uint64_t) = dlsym(jb, "kread64");
-        if (kr64) {
-            uint64_t v = kr64(0xFFFFFFF01A35C000ULL);
-            dprintf(fd, "jb_kread64(kbase)=0x%llx %s\n", (unsigned long long)v,
-                    v == 0x100000cfeedfacfULL ? "WORKS!" : "broken");
-            if (v == 0x100000cfeedfacfULL && tfp0 == MACH_PORT_NULL) {
-                // libjailbreak works! Use it for everything
-                dprintf(fd, "Using libjailbreak path\n");
-
-                uint64_t (*kw64)(uint64_t, uint64_t) = dlsym(jb, "kwrite64");
-                uint64_t (*pr64)(uint64_t) = dlsym(jb, "physread64");
-                void (*pw64)(uint64_t, uint64_t) = dlsym(jb, "physwrite64");
-                void (*pw32)(uint64_t, uint32_t) = dlsym(jb, "physwrite32");
-
-                dprintf(fd, "kw64=%p pr64=%p pw64=%p pw32=%p\n", kw64, pr64, pw64, pw32);
-
-                // Try physread64 for PMGR
-                if (pr64) {
-                    for (int off = 0; off < 0x20; off += 4) {
-                        uint64_t pv = pr64(0x20E000000ULL + off);
-                        dprintf(fd, "physread(PMGR+0x%x)=0x%llx\n", off, (unsigned long long)pv);
-                    }
-                }
-            }
-        }
-    }
-
-    // If we got tfp0, do a targeted scan for gPhysBase
-    if (tfp0 != MACH_PORT_NULL) {
-        dprintf(fd, "\nUsing tfp0=0x%x\n", tfp0);
-
-        // Read kbase to verify
+    int have_tfp0 = 0;
+    if (kr == 0 && tfp0 != MACH_PORT_NULL) {
         uint64_t v = 0;
         vm_size_t sz = 8;
         kr = vm_read_overwrite(tfp0, 0xFFFFFFF01A35C000ULL, 8, (vm_address_t)&v, &sz);
-        dprintf(fd, "verify kbase: kr=%d v=0x%llx\n", kr, (unsigned long long)v);
+        dprintf(fd, "tfp0 vm_read kbase: kr=%d v=0x%llx\n", kr, (unsigned long long)v);
+        if (kr == 0 && v == 0x100000cfeedfacfULL) have_tfp0 = 1;
+    }
 
-        // Smart scan: look for gPhysBase in a narrow region
-        // The kernel's __DATA.__common section contains these globals
-        // From the kernel header, find __DATA segment
-        // Read the Mach-O header to find __DATA segment address
+    if (!have_krw && !have_tfp0) {
+        dprintf(fd, "NO kernel R/W available\n");
+        close(fd);
+        return;
+    }
+
+    // === PHYSREAD PATH (direct MMIO) ===
+    if (have_krw && pr64) {
+        dprintf(fd, "\n--- PMGR via physread64 (0x20E000000) ---\n");
+        for (int off = 0; off < 0x80; off += 8) {
+            uint64_t pv = pr64(0x20E000000ULL + off);
+            dprintf(fd, "PMGR+0x%03x = 0x%016llx\n", off, (unsigned long long)pv);
+        }
+
+        // GPU SGX regs
+        dprintf(fd, "\n--- SGX via physread64 (0x201000000) ---\n");
+        for (int off = 0; off < 0x100; off += 8) {
+            uint64_t pv = pr64(0x201000000ULL + off);
+            if (pv) dprintf(fd, "SGX+0x%03x = 0x%016llx\n", off, (unsigned long long)pv);
+        }
+
+        // SGX perf state regs
+        dprintf(fd, "\n--- SGX2 via physread64 (0x201E00000) ---\n");
+        for (int off = 0; off < 0x200; off += 8) {
+            uint64_t pv = pr64(0x201E00000ULL + off);
+            if (pv) dprintf(fd, "SGX2+0x%03x = 0x%016llx\n", off, (unsigned long long)pv);
+        }
+
+        // Memory clock regs
+        dprintf(fd, "\n--- MEM CLK via physread64 (PMGR+0x68000) ---\n");
+        for (int off = 0; off < 0x40; off += 8) {
+            uint64_t pv = pr64(0x20E068000ULL + off);
+            dprintf(fd, "PMGR+0x%05x = 0x%016llx\n", 0x68000+off, (unsigned long long)pv);
+        }
+
+        // CPU DVFM regs
+        dprintf(fd, "\n--- CPU0 DVFM via physread64 (0x202050000) ---\n");
+        for (int off = 0; off < 0x200; off += 8) {
+            uint64_t pv = pr64(0x202050000ULL + off);
+            if (pv) dprintf(fd, "CPU0+0x%03x = 0x%016llx\n", off, (unsigned long long)pv);
+        }
+    }
+
+    // === TFP0 PATH (virtual addresses via gPhysBase scan) ===
+    if (have_tfp0) {
+        dprintf(fd, "\n--- Scanning __DATA for gPhysBase via tfp0 ---\n");
         uint64_t kbase = 0xFFFFFFF01A35C000ULL;
-
-        // Read ncmds from header
         uint32_t ncmds = 0;
-        sz = 4;
+        vm_size_t sz = 4;
         vm_read_overwrite(tfp0, kbase + 16, 4, (vm_address_t)&ncmds, &sz);
-        dprintf(fd, "ncmds=%d\n", ncmds);
 
-        // Walk load commands to find __DATA segment
-        uint64_t offset = 32; // sizeof(mach_header_64)
+        uint64_t offset = 32;
         uint64_t data_vmaddr = 0, data_vmsize = 0;
         for (uint32_t i = 0; i < ncmds && i < 50; i++) {
             uint32_t cmd = 0, cmdsize = 0;
             sz = 4;
             vm_read_overwrite(tfp0, kbase + offset, 4, (vm_address_t)&cmd, &sz);
             vm_read_overwrite(tfp0, kbase + offset + 4, 4, (vm_address_t)&cmdsize, &sz);
-
-            if (cmd == 0x19) { // LC_SEGMENT_64
+            if (cmd == 0x19) {
                 char segname[17] = {0};
                 sz = 16;
                 vm_read_overwrite(tfp0, kbase + offset + 8, 16, (vm_address_t)segname, &sz);
@@ -118,27 +126,20 @@ static void *oc_thread(void *arg) {
                 sz = 8;
                 vm_read_overwrite(tfp0, kbase + offset + 24, 8, (vm_address_t)&vmaddr, &sz);
                 vm_read_overwrite(tfp0, kbase + offset + 32, 8, (vm_address_t)&vmsize, &sz);
-                dprintf(fd, "seg %-16s vmaddr=0x%llx vmsize=0x%llx\n",
-                        segname, (unsigned long long)vmaddr, (unsigned long long)vmsize);
+                dprintf(fd, "seg %-16s va=0x%llx sz=0x%llx\n", segname,
+                        (unsigned long long)vmaddr, (unsigned long long)vmsize);
                 if (strcmp(segname, "__DATA") == 0) {
-                    data_vmaddr = vmaddr;
-                    data_vmsize = vmsize;
+                    data_vmaddr = vmaddr; data_vmsize = vmsize;
                 }
             }
             offset += cmdsize;
         }
 
-        // Scan __DATA for gPhysBase (physical DRAM base ~0x800000000)
         if (data_vmaddr && data_vmsize) {
-            dprintf(fd, "\nScanning __DATA for gPhysBase...\n");
-            // Scan in chunks of 4KB for speed
             uint8_t buf[4096];
-            int found = 0;
-            for (uint64_t a = data_vmaddr; a < data_vmaddr + data_vmsize && !found; a += 4096) {
+            for (uint64_t a = data_vmaddr; a < data_vmaddr + data_vmsize; a += 4096) {
                 sz = 4096;
-                kr = vm_read_overwrite(tfp0, a, 4096, (vm_address_t)buf, &sz);
-                if (kr != 0) continue;
-
+                if (vm_read_overwrite(tfp0, a, 4096, (vm_address_t)buf, &sz) != 0) continue;
                 for (int j = 0; j < 4096 - 16; j += 8) {
                     uint64_t val = *(uint64_t*)(buf + j);
                     if (val >= 0x800000000ULL && val <= 0x900000000ULL && (val & 0x3FFF) == 0) {
@@ -147,75 +148,27 @@ static void *oc_thread(void *arg) {
                             dprintf(fd, "FOUND gPhysBase=0x%llx gVirtBase=0x%llx at 0x%llx\n",
                                     (unsigned long long)val, (unsigned long long)nval,
                                     (unsigned long long)(a + j));
-
-                            // Map PMGR
-                            uint64_t pmgr_virt = 0x20E000000ULL - val + nval;
-                            dprintf(fd, "PMGR virt=0x%llx\n", (unsigned long long)pmgr_virt);
-
-                            // Read PMGR registers
-                            dprintf(fd, "\n--- PMGR ---\n");
-                            for (int off = 0; off < 0x40; off += 4) {
-                                uint32_t rv = 0;
-                                vm_size_t s4 = 4;
-                                vm_read_overwrite(tfp0, pmgr_virt + off, 4, (vm_address_t)&rv, &s4);
-                                dprintf(fd, "PMGR+0x%03x = 0x%08x\n", off, rv);
-                            }
-
-                            // SGX GPU regs
-                            uint64_t sgx_virt = 0x201000000ULL - val + nval;
-                            dprintf(fd, "\n--- SGX (0x201000000) ---\n");
-                            for (int off = 0; off < 0x100; off += 4) {
-                                uint32_t rv = 0;
-                                vm_size_t s4 = 4;
-                                vm_read_overwrite(tfp0, sgx_virt + off, 4, (vm_address_t)&rv, &s4);
-                                if (rv) dprintf(fd, "SGX+0x%03x = 0x%08x\n", off, rv);
-                            }
-
-                            // SGX perf regs
-                            uint64_t sgx2_virt = 0x201E00000ULL - val + nval;
-                            dprintf(fd, "\n--- SGX2 (0x201E00000) ---\n");
-                            for (int off = 0; off < 0x100; off += 4) {
-                                uint32_t rv = 0;
-                                vm_size_t s4 = 4;
-                                vm_read_overwrite(tfp0, sgx2_virt + off, 4, (vm_address_t)&rv, &s4);
-                                if (rv) dprintf(fd, "SGX2+0x%03x = 0x%08x\n", off, rv);
-                            }
-
-                            // Mem clock
-                            dprintf(fd, "\n--- MEM CLK (PMGR+0x68000) ---\n");
-                            for (int off = 0; off < 0x20; off += 4) {
-                                uint32_t rv = 0;
-                                vm_size_t s4 = 4;
-                                vm_read_overwrite(tfp0, pmgr_virt + 0x68000 + off, 4, (vm_address_t)&rv, &s4);
-                                dprintf(fd, "PMGR+0x%05x = 0x%08x\n", 0x68000+off, rv);
-                            }
-
-                            found = 1;
-                            break;
+                            // Done - we have the mapping
+                            goto done_scan;
                         }
                     }
                 }
             }
-            if (!found) dprintf(fd, "gPhysBase not found in __DATA\n");
         }
-    } else {
-        dprintf(fd, "No kernel R/W available\n");
+        done_scan:;
     }
 
     dprintf(fd, "\n=== DONE ===\n");
     close(fd);
-    return NULL;
 }
 
 __attribute__((constructor))
 void oc_start(void) {
-    pthread_t t;
-    pthread_create(&t, NULL, oc_thread, NULL);
-    pthread_detach(t);
+    atexit(oc_atexit);
 }
 CEOF
 
-clang -shared -o /tmp/oc61.dylib /tmp/oc61.c -arch arm64 \
+clang -shared -o /tmp/oc62.dylib /tmp/oc62.c -arch arm64 \
   -Wno-deprecated-declarations -O2 2>&1
 echo "compile=$?"
 
@@ -238,17 +191,16 @@ cat > /tmp/ent.plist << 'ENTEOF'
 </plist>
 ENTEOF
 
-ldid -S/tmp/ent.plist /tmp/oc61.dylib 2>&1
+ldid -S/tmp/ent.plist /tmp/oc62.dylib 2>&1
 echo "sign=$?"
-cp /tmp/oc61.dylib /var/jb/oc61.dylib
+cp /tmp/oc62.dylib /var/jb/oc62.dylib
 rm -f /var/jb/oc_result.txt
 
 sec "RUNNING"
-# Run dimentio with DYLD_INSERT, wait 3s for thread to finish
-timeout 15 sh -c 'DYLD_INSERT_LIBRARIES=/var/jb/oc61.dylib /var/jb/usr/bin/dimentio; sleep 2'
-echo "exit=$?"
+DYLD_INSERT_LIBRARIES=/var/jb/oc62.dylib /var/jb/usr/bin/dimentio 2>&1
+echo "dimentio_exit=$?"
 
 sec "RESULTS"
-cat /var/jb/oc_result.txt 2>/dev/null || echo "(no result)"
+cat /var/jb/oc_result.txt 2>/dev/null || echo "(no result file)"
 
-sec "DONE61"
+sec "DONE62"
