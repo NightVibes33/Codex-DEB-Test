@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Repair missing ElleKit package safely
+      - name: Install requested apps and enable TrollStore scheme
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,44 +38,59 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
+          curl --fail --location --retry 3 --max-time 90 'https://raw.githubusercontent.com/NightVibes33/claude-code-ios/main/debs/claude-code_2.1.19-1_iphoneos-arm64.deb' -o claude.deb
+          echo '798457c0553e5686fb4d06f030208d8dbbe47247f61daaa457a82947b677e4be  claude.deb' | sha256sum -c -
+          dpkg-deb -f claude.deb Package Version Architecture Depends
+          test "$(dpkg-deb -f claude.deb Package)" = com.anthropic.claude-code
+          test "$(dpkg-deb -f claude.deb Architecture)" = iphoneos-arm64
+          dpkg-deb -c claude.deb | grep -E 'ClaudeCode.app/(Info.plist|ClaudeCode)$|/usr/local/bin/claude$' || true
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'umask 077; cat > /var/mobile/Media/claude-requested.deb' < claude.deb
           {
             printf '%s\n' "$SSHPASS"
             cat <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          set -eu
-          test "$(id -u)" = 0
-          test -f /var/jb/.installed_dopamine
-          test -f /var/jb/var/lib/dpkg/status
-          echo '=== PACKAGE PREFLIGHT ==='
-          dpkg --audit
-          apt-cache policy ellekit
-          echo '=== AVAILABLE PACKAGE SOURCES ==='
-          apt-cache policy ellekit | grep -E 'https?://|Candidate:' || true
-          echo '=== BACK UP PACKAGE STATE ==='
-          backup="/var/mobile/Media/jailbreak-package-recovery-$(date +%Y%m%d-%H%M%S)"
-          mkdir -p "$backup"
-          chmod 700 "$backup"
-          cp -p /var/jb/var/lib/dpkg/status "$backup/status"
-          dpkg-query -W > "$backup/packages.txt"
-          echo 'package_state_backup=success'
-          echo '=== REFRESH PACKAGE INDEX ==='
-          apt-get update 2>&1 | tail -n 45
-          echo '=== OFFICIAL ELLEKIT CANDIDATE ==='
-          apt-cache policy ellekit
-          apt-cache policy ellekit | grep -F 'ellekit.space' >/dev/null || { echo 'Official ElleKit source not confirmed; stopping without installation'; exit 2; }
-          candidate="$(apt-cache policy ellekit | sed -n 's/^[[:space:]]*Candidate: //p')"
-          test -n "$candidate" && test "$candidate" != '(none)'
-          echo '=== SIMULATE REPAIR ==='
-          simulation="$(apt-get -s --no-remove install "ellekit=$candidate" 2>&1)" || { printf '%s\n' "$simulation"; exit 3; }
-          printf '%s\n' "$simulation" | tail -n 55
-          if printf '%s\n' "$simulation" | grep -Eq '^Remv |^Purg '; then echo 'Refusing package removal'; exit 4; fi
-          echo '=== INSTALL ELLEKIT ==='
-          DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install "ellekit=$candidate"
-          echo '=== VERIFY ==='
-          dpkg-query -W -f='${Package} ${Version} ${Status}\n' ellekit
-          dpkg -L ellekit | grep -Ei 'tweakinject|ellekit|substrate' | head -n 40 || true
-          ls -ld /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries 2>/dev/null || true
-          dpkg --audit
-          echo 'repair_package_install=success'
+          test "$(id -u)" = 0 || exit 1
+          echo '=== TROLLSTORE ==='
+          found=0
+          for app in /var/containers/Bundle/Application/*/TrollStore.app /var/jb/Applications/TrollStore.app /Applications/TrollStore.app; do
+            [ -d "$app" ] || continue
+            found=1
+            for helper in "$app/trollstorehelper" "$app/TrollStoreHelper"; do
+              [ -x "$helper" ] || continue
+              if "$helper" url-scheme enable; then
+                echo 'trollstore_helper=success'
+                if command -v uicache >/dev/null; then uicache -p "$app" && echo 'trollstore_registration=success'; fi
+                plutil -p "$app/Info.plist" 2>/dev/null | grep -E 'CFBundleURLTypes|apple-magnifier' || true
+              else echo 'trollstore_helper=failed'; fi
+              break
+            done
+          done
+          [ "$found" = 1 ] || echo 'trollstore_app_not_found'
+          echo '=== CLAUDE CODE ==='
+          p=/var/mobile/Media/claude-requested.deb
+          test "$(dpkg-deb -f "$p" Package)" = com.anthropic.claude-code || exit 2
+          if ! command -v zsh >/dev/null || ! command -v ldid >/dev/null; then
+            echo 'claude_dependency_missing'
+          fi
+          if apt-get -s --no-remove install "$p" >/var/mobile/Media/claude-install-plan.txt 2>&1; then
+            grep -E '^(Inst|Conf|Remv)|^E:' /var/mobile/Media/claude-install-plan.txt | head -n 30
+            if apt-get -y --no-remove install "$p"; then
+              echo 'claude_install=success'
+              dpkg-query -W com.anthropic.claude-code
+              app=/var/jb/Applications/ClaudeCode.app
+              if [ -d "$app" ]; then
+                echo 'claude_app_bundle=present'
+                if command -v uicache >/dev/null; then uicache -p "$app" && echo 'claude_registration=success'; fi
+              fi
+              if [ -x /var/jb/usr/local/bin/claude ]; then
+                echo 'claude_cli=present'
+                /var/jb/usr/local/bin/claude --version 2>&1 | head -n 5
+              fi
+            else echo 'claude_install=failed'; fi
+          else
+            echo 'claude_install_plan=failed'
+            tail -n 20 /var/mobile/Media/claude-install-plan.txt
+          fi
+          echo '=== END ==='
           REMOTE
           } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
