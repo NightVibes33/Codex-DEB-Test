@@ -2,16 +2,7 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "DIMENTIO KBASE"
-# Get current kbase from dimentio
-dimentio 2>&1 | head -5
-
-sec "JB STATE"
-# Check jailbreakd
-ps aux | grep jailbreakd | grep -v grep
-launchctl list | grep jailbreak
-
-sec "KREAD DIRECT"
+sec "ALL KRW METHODS"
 cd /tmp
 
 cat > /tmp/ent.plist << 'ENTEOF'
@@ -37,7 +28,7 @@ cat > /tmp/ent.plist << 'ENTEOF'
 </plist>
 ENTEOF
 
-cat > kr43.c << 'CEOF'
+cat > kr44.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <dlfcn.h>
@@ -56,31 +47,30 @@ void sighand(int sig) { if(in_try) siglongjmp(jmpbuf,sig); _exit(128+sig); }
 #define TRY do { in_try=1; int _s=sigsetjmp(jmpbuf,1); if(_s){printf("SIG=%d\n",_s);fflush(stdout);in_try=0;break;}
 #define ENDTRY in_try=0; } while(0)
 
-int main(int argc, char **argv) {
+int main(void) {
     signal(SIGSEGV, sighand);
     signal(SIGBUS, sighand);
 
-    // Get kbase from command line (from dimentio)
-    uint64_t kbase = 0;
-    if(argc>1) kbase = strtoull(argv[1], NULL, 0);
-    printf("using kbase=0x%llX\n",(unsigned long long)kbase);fflush(stdout);
+    uint64_t kbase = 0xFFFFFFF01A35C000ULL;
+    printf("target kbase=0x%llX pid=%d\n",(unsigned long long)kbase,getpid());fflush(stdout);
 
     char pidstr[16]; snprintf(pidstr,sizeof(pidstr),"%d",getpid());
     char *a[]={"/var/jb/usr/bin/jbctl","proc_set_debugged",pidstr,NULL};
     pid_t jp; posix_spawn(&jp,a[0],NULL,NULL,a,environ);
     int st; waitpid(jp,&st,0);
-    printf("debugged pid=%d\n",getpid());fflush(stdout);
+    printf("debugged\n");fflush(stdout);
 
+    // Load libjailbreak
     void *jb=dlopen("/var/jb/basebin/libjailbreak.dylib",RTLD_NOW);
-    if(!jb){printf("no jb: %s\n",dlerror());return 1;}
+    if(!jb){printf("no jb\n");return 1;}
 
+    // Checkin
     int(*ci)(void)=dlsym(jb,"jbclient_process_checkin");
-    int ci_rc=-1;
-    TRY { ci_rc=ci(); } ENDTRY;
-    printf("checkin=%d\n",ci_rc);fflush(stdout);
-    if(ci_rc!=0){printf("checkin failed\n");return 1;}
+    int crc=-1;
+    TRY { crc=ci(); } ENDTRY;
+    printf("checkin=%d\n",crc);fflush(stdout);
 
-    // Try physrw to init primitives
+    // Get physrw
     int(*physrw)(void)=dlsym(jb,"jbclient_root_get_physrw");
     if(physrw){
         int pr=-1;
@@ -88,77 +78,95 @@ int main(int argc, char **argv) {
         printf("physrw=%d\n",pr);fflush(stdout);
     }
 
+    // METHOD 1: libjailbreak kread64/kwrite64
+    printf("\n=== METHOD 1: libjailbreak kread64 ===\n");
+    uint64_t(*jb_kread64)(uint64_t)=dlsym(jb,"kread64");
+    void(*jb_kwrite64)(uint64_t,uint64_t)=dlsym(jb,"kwrite64");
+    printf("jb_kread64=%p jb_kwrite64=%p\n",(void*)jb_kread64,(void*)jb_kwrite64);
+    if(jb_kread64){
+        uint64_t val=0;
+        TRY { val=jb_kread64(kbase); } ENDTRY;
+        printf("jb_kread64(kbase)=0x%llX magic=0x%08X\n",(unsigned long long)val,(uint32_t)(val&0xFFFFFFFF));
+    }
+
+    // METHOD 2: libjailbreak physread64
+    printf("\n=== METHOD 2: libjailbreak physread64 ===\n");
+    uint64_t(*physread64)(uint64_t,uint64_t)=dlsym(jb,"physread64");
+    printf("physread64=%p\n",(void*)physread64);
+    // Can't use - needs physical address, not virtual
+
+    // METHOD 3: libkrw kread
+    printf("\n=== METHOD 3: libkrw kread ===\n");
     void *krw=dlopen("/var/jb/usr/lib/libkrw.0.dylib",RTLD_NOW);
-    if(!krw){printf("no krw\n");return 1;}
-    int(*kr)(uint64_t,void*,size_t)=dlsym(krw,"kread");
-    printf("kr=%p\n",(void*)kr);fflush(stdout);
-
-    // Try kread with given kbase
-    uint32_t magic=0;
-    int rr=-1;
-    TRY { rr=kr(kbase,&magic,4); } ENDTRY;
-    printf("kread rc=%d magic=0x%08X\n",rr,magic);fflush(stdout);
-
-    if(magic!=0xFEEDFACF){
-        printf("magic mismatch\n");
-        // Try kbase() anyway
+    if(krw){
+        int(*kr)(uint64_t,void*,size_t)=dlsym(krw,"kread");
+        int(*kw)(uint64_t,const void*,size_t)=dlsym(krw,"kwrite");
         uint64_t(*kb)(void)=dlsym(krw,"kbase");
-        if(kb){
-            uint64_t kb_val=0;
-            TRY { kb_val=kb(); } ENDTRY;
-            printf("kbase()=0x%llX\n",(unsigned long long)kb_val);fflush(stdout);
-            if(kb_val){
-                TRY { kr(kb_val,&magic,4); } ENDTRY;
-                printf("magic2=0x%08X\n",magic);fflush(stdout);
-                if(magic==0xFEEDFACF) kbase=kb_val;
-            }
+        printf("kr=%p kw=%p kb=%p\n",(void*)kr,(void*)kw,(void*)kb);
+
+        // Try kread
+        uint32_t magic=0;
+        int rr=-99;
+        TRY { rr=kr(kbase,&magic,4); } ENDTRY;
+        printf("kread rc=%d magic=0x%08X\n",rr,magic);
+
+        // Try kbase
+        uint64_t kb_val=0;
+        TRY { kb_val=kb(); } ENDTRY;
+        printf("kbase()=0x%llX\n",(unsigned long long)kb_val);
+    } else {
+        printf("no libkrw: %s\n",dlerror());
+    }
+
+    // METHOD 4: libkrw-dopamine directly
+    printf("\n=== METHOD 4: libkrw-dopamine ===\n");
+    void *dop=dlopen("/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib",RTLD_NOW);
+    if(dop){
+        void *init=dlsym(dop,"krw_initializer");
+        void *kcall=dlsym(dop,"kcall");
+        printf("init=%p kcall=%p\n",init,kcall);
+        // Don't call init - it segfaults
+    } else {
+        printf("no dop: %s\n",dlerror());
+    }
+
+    // METHOD 5: Check gPrimitives in libjailbreak
+    printf("\n=== METHOD 5: gPrimitives ===\n");
+    uint64_t *gp = (uint64_t*)dlsym(jb, "gPrimitives");
+    if(gp){
+        printf("gPrimitives=%p\n",(void*)gp);
+        for(int i=0;i<8;i++){
+            uint64_t v=0;
+            TRY { v=gp[i]; } ENDTRY;
+            printf("  [%d] = 0x%llX\n",i,(unsigned long long)v);
         }
     }
 
-    if(magic!=0xFEEDFACF){printf("cannot read kernel\n");return 1;}
-    printf("KREAD WORKS kbase=0x%llX\n",(unsigned long long)kbase);
+    // METHOD 6: Check if jailbreakd has kread via XPC
+    // The jbctl binary can do proc_set_debugged, maybe there's a kread command?
+    printf("\n=== METHOD 6: jbctl help ===\n");
+    char *b[]={"/var/jb/usr/bin/jbctl","--help",NULL};
+    pid_t hp;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn(&hp,b[0],NULL,NULL,b,environ);
+    waitpid(hp,&st,0);
 
-    uint32_t ncmds=0;
-    kr(kbase+16,&ncmds,4);
-    printf("ncmds=%u\n",ncmds);
-    if(ncmds>60) ncmds=60;
-    uint64_t off=kbase+32;
-    for(uint32_t i=0;i<ncmds;i++){
-        uint32_t cmd=0,cmdsize=0;
-        kr(off,&cmd,4);
-        kr(off+4,&cmdsize,4);
-        if(cmdsize<8||cmdsize>0x10000)break;
-        if(cmd==0x19){
-            char segname[17]={0};
-            kr(off+8,segname,16);
-            uint64_t vmaddr=0,vmsize=0;
-            kr(off+24,&vmaddr,8);
-            kr(off+32,&vmsize,8);
-            printf("SEG %-16s 0x%llX 0x%llX\n",segname,
-                   (unsigned long long)vmaddr,(unsigned long long)vmsize);
-        }
-        off+=cmdsize;
-    }
+    // Also try "jbctl update" which might show options
+    printf("\n=== jbctl no args ===\n");
+    char *c[]={"/var/jb/usr/bin/jbctl",NULL};
+    posix_spawn(&hp,c[0],NULL,NULL,c,environ);
+    waitpid(hp,&st,0);
+
     fflush(stdout);
-    printf("DONE\n");
+    printf("\nDONE\n");
     return 0;
 }
 CEOF
-clang -o /tmp/kr43 /tmp/kr43.c -arch arm64 2>&1
+clang -o /tmp/kr44 /tmp/kr44.c -arch arm64 2>&1
 echo "cc=$?"
-ldid -S/tmp/ent.plist /tmp/kr43 2>&1
-
-# Extract kbase from dimentio
-KBASE=$(dimentio 2>&1 | grep -o 'kbase=0x[0-9a-fA-F]*' | head -1 | cut -d= -f2)
-echo "dimentio kbase=$KBASE"
-
-# If dimentio doesn't give kbase, use the known value
-if [ -z "$KBASE" ]; then
-    KBASE="0xFFFFFFF01A35C000"
-    echo "using fallback kbase=$KBASE"
-fi
-
-timeout 20 /tmp/kr43 "$KBASE" 2>&1
+ldid -S/tmp/ent.plist /tmp/kr44 2>&1
+timeout 20 /tmp/kr44 2>&1
 echo "exit=$?"
 
-sec "DONE43"
+sec "DONE44"
