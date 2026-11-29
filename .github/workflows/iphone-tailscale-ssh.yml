@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Test TrollStore startup and restore previous URL setting if needed
+      - name: Check Sileo mirror cache and architecture
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,39 +38,24 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          if sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'TEST'
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          uiopen -b com.opa334.TrollStore || true
-          sleep 5
-          ps ax -o pid,comm | grep -E '/TrollStore.app/TrollStore$'
-          TEST
-          then
-            echo 'trollstore_initial_launch=running'
-          else
-            echo 'trollstore_initial_launch=failed'
-            {
-              printf '%s\n' "$SSHPASS"
-              cat <<'REMOTE'
-          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          set -eu
-          test "$(id -u)" = 0
-          for app in /var/containers/Bundle/Application/*/TrollStore.app /var/jb/Applications/TrollStore.app /Applications/TrollStore.app; do
-            [ -x "$app/trollstorehelper" ] || continue
-            backup=/var/mobile/Media/TrollStore-Info-before-url-rollback.plist
-            [ -e "$backup" ] || cp -p "$app/Info.plist" "$backup"
-            "$app/trollstorehelper" url-scheme disable
-            uicache -p "$app"
-            echo 'trollstore_url_scheme_rolled_back=yes'
-            break
+          echo '=== DPKG ARCHITECTURE ==='
+          dpkg --print-architecture
+          dpkg --print-foreign-architectures
+          echo '=== MIRROR CACHE ==='
+          for p in /var/jb/var/lib/apt/lists /var/jb/var/lib/apt/sileolists /var/jb/var/mobile/Library/Caches /var/mobile/Library/Caches; do
+            [ -d "$p" ] || continue
+            find "$p" -maxdepth 4 -type f -iname '*ellekit-rootless-mirror*' 2>/dev/null | while IFS= read -r f; do
+              echo "cache=$(basename "$f")"
+              wc -c < "$f"
+              grep -E '^(Package|Architecture|Components|Codename|Filename|SHA256|Version):' "$f" 2>/dev/null | head -n 12
+            done
           done
+          echo '=== SOURCE ENTRY ==='
+          for f in /var/jb/etc/apt/sources.list /var/jb/etc/apt/sources.list.d/*; do
+            [ -f "$f" ] || continue
+            grep -B 1 -A 3 'ellekit-rootless-mirror.vercel.app' "$f" 2>/dev/null | head -n 10
+          done
+          echo '=== END ==='
           REMOTE
-            } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
-            sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'TEST'
-          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          uiopen -b com.opa334.TrollStore || true
-          sleep 5
-          if ps ax -o pid,comm | grep -E '/TrollStore.app/TrollStore$'; then echo trollstore_launch_after_rollback=running; else echo trollstore_launch_after_rollback=failed; fi
-          TEST
-          fi
-          echo '=== NEWTERM COMMAND PATH CHECK ==='
-          sshpass -e ssh "${opts[@]}" mobile@"$HOST" '/var/jb/usr/bin/zsh -lic "command -v claude; command -v claude-auth; command -v zsh; true"'
