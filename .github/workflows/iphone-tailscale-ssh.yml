@@ -10,7 +10,52 @@ permissions:
   contents: read
 
 jobs:
+  build-launcher:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - name: Compile native iOS 15 launcher
+        run: |
+          cat > Launcher.m <<'SOURCE'
+          #import <UIKit/UIKit.h>
+          @interface LauncherController : UIViewController
+          @property(nonatomic,strong) UILabel *status;
+          @end
+          @implementation LauncherController
+          - (void)viewDidLoad {
+              [super viewDidLoad];
+              self.view.backgroundColor = UIColor.systemBackgroundColor;
+              UILabel *heading = [UILabel new]; heading.text = @"Claude Code"; heading.font = [UIFont boldSystemFontOfSize:34]; heading.textColor = UIColor.labelColor;
+              UILabel *description = [UILabel new]; description.text = @"Your local Claude Code CLI. Copy a command and open the terminal to run it."; description.numberOfLines = 0; description.font = [UIFont systemFontOfSize:17]; description.textColor = UIColor.secondaryLabelColor;
+              UIButton *auth = [UIButton buttonWithType:UIButtonTypeSystem]; [auth setTitle:@"Copy sign-in command" forState:UIControlStateNormal]; [auth addTarget:self action:@selector(auth) forControlEvents:UIControlEventTouchUpInside];
+              UIButton *run = [UIButton buttonWithType:UIButtonTypeSystem]; [run setTitle:@"Copy Claude command" forState:UIControlStateNormal]; [run addTarget:self action:@selector(run) forControlEvents:UIControlEventTouchUpInside];
+              UIButton *terminal = [UIButton buttonWithType:UIButtonTypeSystem]; [terminal setTitle:@"Open local SSH terminal" forState:UIControlStateNormal]; [terminal addTarget:self action:@selector(openTerminal) forControlEvents:UIControlEventTouchUpInside];
+              self.status = [UILabel new]; self.status.numberOfLines = 0; self.status.text = @"Use NewTerm to paste the copied command. No automatic sign-in is performed."; self.status.textColor = UIColor.secondaryLabelColor;
+              UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[heading,description,auth,run,terminal,self.status]]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 22; stack.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:stack];
+              UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
+              [NSLayoutConstraint activateConstraints:@[[stack.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:24],[stack.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-24],[stack.topAnchor constraintEqualToAnchor:guide.topAnchor constant:40]]];
+          }
+          - (void)auth { UIPasteboard.generalPasteboard.string = @"/var/jb/usr/local/bin/claude-auth"; self.status.text = @"Sign-in command copied. Paste it into NewTerm."; }
+          - (void)run { UIPasteboard.generalPasteboard.string = @"/var/jb/usr/local/bin/claude"; self.status.text = @"Claude command copied. Paste it into NewTerm."; }
+          - (void)openTerminal { [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"ssh://mobile@localhost"] options:@{} completionHandler:^(BOOL ok) { if (!ok) self.status.text = @"Open NewTerm manually from the Home Screen, then paste your command."; }]; }
+          @end
+          @interface AppDelegate : UIResponder <UIApplicationDelegate>
+          @property(nonatomic,strong) UIWindow *window;
+          @end
+          @implementation AppDelegate
+          - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options { self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds]; self.window.rootViewController = [LauncherController new]; [self.window makeKeyAndVisible]; return YES; }
+          @end
+          int main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(AppDelegate.class)); } }
+          SOURCE
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -framework UIKit -framework Foundation Launcher.m -o ClaudeCode
+          file ClaudeCode
+          xcrun vtool -show-build ClaudeCode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-build
+          path: ClaudeCode
   inspect:
+    needs: build-launcher
     runs-on: ubuntu-24.04
     environment:
       name: TAILSCALE_AUTHKEY-
@@ -19,7 +64,10 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Inspect Claude launcher crash
+      - uses: actions/download-artifact@v4
+        with:
+          name: launcher-build
+      - name: Replace broken Claude launcher
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,16 +86,29 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'REMOTE'
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'umask 077; cat > /var/mobile/Media/ClaudeCode-launcher-new' < ClaudeCode
+          {
+            printf '%s\n' "$SSHPASS"
+            cat <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
+          set -eu
           app=/var/jb/Applications/ClaudeCode.app
-          echo '=== LAUNCHER SOURCE ==='
-          cat "$app/launcher.m" "$app/launcher.c" "$app/Info.plist"
-          echo '=== NEWTERM URL CONFIG ==='
-          cat /var/jb/Applications/NewTerm.app/Info.plist 2>/dev/null | grep -A20 -B2 'CFBundleURL' | head -n 50 || true
-          echo '=== CLI SCRIPT ==='
-          sed -n '1,110p' /var/jb/usr/local/bin/claude
-          echo '=== RECENT CRASH REPORT NAMES ==='
-          find /var/mobile/Library/Logs/CrashReporter -maxdepth 2 -type f -iname '*claude*' -print 2>/dev/null | head -n 20
-          echo '=== END ==='
+          stage=/var/mobile/Media/ClaudeCode-launcher-new
+          test -f "$app/ClaudeCode"
+          test -s "$stage"
+          test -x /var/jb/usr/bin/ldid
+          echo '=== PRESERVE ORIGINAL LAUNCHER ==='
+          backup=/var/mobile/Media/ClaudeCode-launcher-original
+          if [ ! -f "$backup" ]; then cp -p "$app/ClaudeCode" "$backup"; fi
+          cp "$stage" "$app/ClaudeCode.new"
+          chown root:wheel "$app/ClaudeCode.new"
+          chmod 755 "$app/ClaudeCode.new"
+          ldid -S "$app/ClaudeCode.new"
+          mv -f "$app/ClaudeCode.new" "$app/ClaudeCode"
+          uicache -p "$app"
+          echo 'claude_native_launcher_replaced=yes'
+          dpkg-query -W com.anthropic.claude-code
+          ls -l "$app/ClaudeCode"
+          echo '=== COMPLETE ==='
           REMOTE
+          } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
