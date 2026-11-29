@@ -2,10 +2,10 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "INSPECT PRIMITIVES"
+sec "LIBKRW WITH DEBUGGED"
 cd /tmp
 
-cat > inspect.c << 'CEOF'
+cat > krw_test.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <dlfcn.h>
@@ -14,7 +14,7 @@ cat > inspect.c << 'CEOF'
 #include <setjmp.h>
 #include <spawn.h>
 #include <sys/wait.h>
-#include <mach/mach.h>
+#include <string.h>
 
 static sigjmp_buf jmpbuf;
 static volatile int in_try = 0;
@@ -27,140 +27,149 @@ int main(void) {
     signal(SIGSEGV, handler);
     signal(SIGBUS, handler);
     printf("pid=%d uid=%d\n", getpid(), getuid());
-    fflush(stdout);
 
-    // proc_set_debugged first
+    // proc_set_debugged
     char pidstr[16];
     snprintf(pidstr, sizeof(pidstr), "%d", getpid());
     char *argv[] = {"/var/jb/usr/bin/jbctl", "proc_set_debugged", pidstr, NULL};
-    pid_t jpid; int jrc;
-    jrc = posix_spawn(&jpid, argv[0], NULL, NULL, argv, environ);
-    if (jrc == 0) { int st; waitpid(jpid, &st, 0); printf("debugged ok\n"); }
-    fflush(stdout);
+    pid_t jpid; posix_spawn(&jpid, argv[0], NULL, NULL, argv, environ);
+    int st; waitpid(jpid, &st, 0);
+    printf("debugged\n"); fflush(stdout);
 
-    void *h = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
-    if (!h) { printf("dlopen fail\n"); return 1; }
-
-    // Get ALL exported symbols
-    printf("\n=== SYMBOLS ===\n");
-    const char *syms[] = {
-        "jbclient_process_checkin",
-        "jbclient_root_get_physrw",
-        "jbclient_root_get_physrw_internal",
-        "physread32", "physread64", "physwrite32", "physwrite64",
-        "kread8", "kread16", "kread32", "kread64",
-        "kwrite8", "kwrite16", "kwrite32", "kwrite64",
-        "kcall", "kcall8",
-        "kbase", "proc_find", "proc_self",
-        "jbclient_root_get_pplrw",
-        "jbclient_root_steal_pplrw",
-        "pplrw_init",
-        "physrw_pte_init",
-        "libjailbreak_physrw_init",
-        "gPPLRWStatus",
-        "gPhysRWStatus",
-        NULL
-    };
-    for (int i = 0; syms[i]; i++) {
-        void *p = dlsym(h, syms[i]);
-        printf("  %s = %p\n", syms[i], p);
+    // Load libjailbreak and do checkin first
+    void *jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
+    if (jb) {
+        int (*checkin)(void) = dlsym(jb, "jbclient_process_checkin");
+        TRY("jb_checkin") {
+            printf("jb checkin=%d\n", checkin());
+        } ENDTRY;
     }
     fflush(stdout);
 
-    // Check internal function pointer tables
-    // Look for primitives-related globals
-    printf("\n=== GLOBALS ===\n");
-    const char *globals[] = {
-        "gPrimitives", "gPPLRWStatus", "gPhysRWStatus",
-        "primitives_initialized", "physrw_dev",
-        NULL
-    };
-    for (int i = 0; globals[i]; i++) {
-        void *p = dlsym(h, globals[i]);
-        if (p) {
-            printf("  %s @ %p:", globals[i], p);
-            TRY("global read") {
-                uint64_t *q = (uint64_t*)p;
-                for (int j = 0; j < 4; j++) printf(" 0x%llX", (unsigned long long)q[j]);
+    // Now try libkrw
+    printf("\n=== LIBKRW ===\n");
+    void *krw = dlopen("/var/jb/usr/lib/libkrw.0.dylib", RTLD_NOW);
+    if (!krw) {
+        printf("libkrw dlopen fail: %s\n", dlerror());
+        // Try loading the dopamine plugin directly
+        krw = dlopen("/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib", RTLD_NOW);
+        if (!krw) printf("dopamine plugin fail: %s\n", dlerror());
+    }
+    if (!krw) { printf("No libkrw\n"); goto try_direct; }
+    printf("libkrw loaded\n");
+
+    // libkrw API
+    int (*kread)(uint64_t, void*, size_t) = dlsym(krw, "kread");
+    int (*kwrite)(uint64_t, const void*, size_t) = dlsym(krw, "kwrite");
+    uint64_t (*kbase_fn)(void) = dlsym(krw, "kbase");
+
+    // Also look for krw_initializer
+    void *(*krw_init)(void) = dlsym(krw, "krw_initializer");
+
+    printf("kread=%p kwrite=%p kbase=%p krw_init=%p\n", kread, kwrite, kbase_fn, krw_init);
+    fflush(stdout);
+
+    // Try kbase
+    if (kbase_fn) {
+        TRY("kbase") {
+            uint64_t kb = kbase_fn();
+            printf("kbase()=0x%llX\n", (unsigned long long)kb);
+        } ENDTRY;
+    }
+    fflush(stdout);
+
+    // Try kread
+    if (kread) {
+        uint64_t val = 0;
+        TRY("kread") {
+            int rc = kread(0xFFFFFFF01A35C000ULL, &val, 8);
+            printf("kread rc=%d val=0x%llX\n", rc, (unsigned long long)val);
+        } ENDTRY;
+
+        uint32_t magic = 0;
+        TRY("kread32") {
+            int rc = kread(0xFFFFFFF01A35C000ULL, &magic, 4);
+            printf("kread32 rc=%d magic=0x%08X (want FEEDFACF)\n", rc, magic);
+        } ENDTRY;
+    }
+    fflush(stdout);
+
+try_direct:
+    // Also try: call libjailbreak_physrw_init directly
+    printf("\n=== DIRECT PHYSRW INIT ===\n");
+    if (jb) {
+        void (*physrw_init)(void*, void*) = dlsym(jb, "libjailbreak_physrw_init");
+        printf("libjailbreak_physrw_init = %p\n", physrw_init);
+
+        // Also look for internal XPC functions
+        const char *xpc_syms[] = {
+            "jbclient_xpc_connect",
+            "jbdswProcessBinary",
+            "jbd_connect",
+            "xpc_connection_create_mach_service",
+            NULL
+        };
+        for (int i = 0; xpc_syms[i]; i++) {
+            void *p = dlsym(jb, xpc_syms[i]);
+            if (p) printf("  %s = %p\n", xpc_syms[i], p);
+        }
+
+        // Check all nm symbols for anything physrw/prim related
+        // Let's look at what functions reference gPrimitives
+        void *gp = dlsym(jb, "gPrimitives");
+        printf("gPrimitives = %p\n", gp);
+
+        // Try libjailbreak_physrw_init with NULL args (might set up defaults)
+        if (physrw_init) {
+            TRY("physrw_init(0,0)") {
+                physrw_init(NULL, NULL);
+                printf("physrw_init called\n");
+            } ENDTRY;
+        }
+        fflush(stdout);
+
+        // Check gPrimitives again
+        if (gp) {
+            uint64_t *q = (uint64_t*)gp;
+            printf("gPrimitives after init:");
+            TRY("gp_read") {
+                for (int i = 0; i < 8; i++) printf(" 0x%llX", (unsigned long long)q[i]);
             } ENDTRY;
             printf("\n");
-        } else {
-            printf("  %s = (null)\n", globals[i]);
         }
     }
     fflush(stdout);
 
-    // Do checkin + physrw
-    int (*checkin)(void) = dlsym(h, "jbclient_process_checkin");
-    int (*get_physrw)(void) = dlsym(h, "jbclient_root_get_physrw");
+    // Try using dimentio's kread by looking at how it works
+    // dimentio finds kbase by scanning NVRAM for boot-nonce
+    // Let's see if we can find kernel task port via bootstrap
+    printf("\n=== BOOTSTRAP PORTS ===\n");
+    TRY("bootstrap") {
+        #include <mach/mach.h>
+        mach_port_t bp;
+        task_get_bootstrap_port(mach_task_self(), &bp);
+        printf("bootstrap port = 0x%X\n", bp);
 
-    TRY("checkin") { printf("checkin=%d\n", checkin()); } ENDTRY;
-    fflush(stdout);
-    TRY("physrw") { printf("physrw=%d\n", get_physrw()); } ENDTRY;
-    fflush(stdout);
+        // Try looking up jailbreakd service
+        mach_port_t jbd_port;
+        kern_return_t kr;
+        kr = bootstrap_look_up(bp, "com.opa334.jailbreakd", &jbd_port);
+        printf("jailbreakd lookup: kr=%d port=0x%X\n", kr, jbd_port);
 
-    // Check globals AFTER init
-    printf("\n=== GLOBALS AFTER INIT ===\n");
-    for (int i = 0; globals[i]; i++) {
-        void *p = dlsym(h, globals[i]);
-        if (p) {
-            printf("  %s:", globals[i]);
-            TRY("post-init") {
-                uint64_t *q = (uint64_t*)p;
-                for (int j = 0; j < 8; j++) printf(" 0x%llX", (unsigned long long)q[j]);
-            } ENDTRY;
-            printf("\n");
-        }
-    }
-    fflush(stdout);
-
-    // Dump first 32 bytes of physread64 function to understand what it does
-    printf("\n=== PHYSREAD64 CODE ===\n");
-    void *pr64 = dlsym(h, "physread64");
-    if (pr64) {
-        uint32_t *code = (uint32_t*)pr64;
-        for (int i = 0; i < 16; i++) {
-            printf("  +%02X: %08X\n", i*4, code[i]);
-        }
-    }
-    fflush(stdout);
-
-    // Also dump kread64
-    printf("\n=== KREAD64 CODE ===\n");
-    void *kr64 = dlsym(h, "kread64");
-    if (kr64) {
-        uint32_t *code = (uint32_t*)kr64;
-        for (int i = 0; i < 16; i++) {
-            printf("  +%02X: %08X\n", i*4, code[i]);
-        }
-    }
-    fflush(stdout);
-
-    // Try host_get_special_port for kernel task
-    printf("\n=== HOST PORTS ===\n");
-    mach_port_t host = mach_host_self();
-    for (int port_id = 1; port_id <= 10; port_id++) {
-        mach_port_t sp = MACH_PORT_NULL;
-        kern_return_t kr = host_get_special_port(host, HOST_LOCAL_NODE, port_id, &sp);
-        if (kr == KERN_SUCCESS && sp != MACH_PORT_NULL) {
-            printf("  special_port[%d] = 0x%X\n", port_id, sp);
-        }
-    }
-    // Try port 4 (HOST_PRIV) specifically
-    mach_port_t hp = MACH_PORT_NULL;
-    kern_return_t kr = host_get_special_port(host, HOST_LOCAL_NODE, 4, &hp);
-    printf("  host_priv port: kr=%d port=0x%X\n", kr, hp);
+        kr = bootstrap_look_up(bp, "cy:com.saurik.substrated", &jbd_port);
+        printf("substrated lookup: kr=%d port=0x%X\n", kr, jbd_port);
+    } ENDTRY;
     fflush(stdout);
 
     printf("\nDONE\n");
     return 0;
 }
 CEOF
-clang -o /tmp/inspect /tmp/inspect.c -arch arm64 2>&1
+clang -o /tmp/krw_test /tmp/krw_test.c -arch arm64 -framework CoreFoundation 2>&1
 echo "compile=$?"
-ldid -S/tmp/ent.plist /tmp/inspect 2>&1
+ldid -S/tmp/ent.plist /tmp/krw_test 2>&1
 echo "run:"
-timeout 10 /tmp/inspect 2>&1
+timeout 15 /tmp/krw_test 2>&1
 echo "exit=$?"
 
-sec "DONE34"
+sec "DONE35"
