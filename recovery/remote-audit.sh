@@ -2,127 +2,138 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "GPU DT NODE"
+sec "DIMENTIO USAGE"
+dimentio --help 2>&1 | head -20
+echo "---"
+dimentio 2>&1 | head -20
+
+sec "KERNEL READ VIA C"
 cd /tmp
-cat > gpu_dt.c << 'CEOF'
+cat > kread.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
-#include <mach/mach.h>
-#include <IOKit/IOKitLib.h>
-#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 
-void dump_prop(io_service_t svc, const char *key) {
-    CFStringRef cfkey = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8);
-    CFTypeRef ref = IORegistryEntryCreateCFProperty(svc, cfkey, kCFAllocatorDefault, 0);
-    CFRelease(cfkey);
-    if (!ref) return;
-    CFTypeID tid = CFGetTypeID(ref);
-    if (tid == CFDataGetTypeID()) {
-        CFDataRef data = (CFDataRef)ref;
-        CFIndex len = CFDataGetLength(data);
-        const uint8_t *bytes = CFDataGetBytePtr(data);
-        printf("%s (%ld bytes): ", key, (long)len);
-        for (CFIndex i = 0; i < len && i < 256; i++) printf("%02X", bytes[i]);
-        if (len > 256) printf("...");
-        printf("\n");
-        if (len % 8 == 0 && len <= 256) {
-            int n = (int)(len / 8);
-            for (int i = 0; i < n; i++) {
-                uint32_t a, b;
-                memcpy(&a, bytes + i*8, 4);
-                memcpy(&b, bytes + i*8 + 4, 4);
-                printf("  P%d: %u Hz (%u MHz) / %u mV\n", i, a, a/1000000, b);
-            }
-        }
-    } else if (tid == CFNumberGetTypeID()) {
-        long long val = 0;
-        CFNumberGetValue((CFNumberRef)ref, kCFNumberLongLongType, &val);
-        printf("%s = %lld (0x%llX)\n", key, val, (unsigned long long)val);
-    } else if (tid == CFStringGetTypeID()) {
-        char buf[256];
-        CFStringGetCString((CFStringRef)ref, buf, sizeof(buf), kCFStringEncodingUTF8);
-        printf("%s = %s\n", key, buf);
-    }
-    CFRelease(ref);
-}
-
-void scan_node(io_registry_entry_t entry, int depth) {
-    io_name_t name;
-    IORegistryEntryGetName(entry, name);
-    for (int i = 0; i < depth; i++) printf("  ");
-    printf("%s\n", name);
-    fflush(stdout);
-
-    // Check if this looks like a GPU node
-    int is_gpu = (strstr(name, "gpu") || strstr(name, "GPU") ||
-                  strstr(name, "sgx") || strstr(name, "SGX") ||
-                  strstr(name, "GFX") || strstr(name, "gfx") ||
-                  strstr(name, "AGX") || strstr(name, "agx") ||
-                  strstr(name, "G7") || strstr(name, "PowerVR"));
-    if (is_gpu) {
-        printf(">>> GPU NODE FOUND: %s <<<\n", name);
-        const char *props[] = {
-            "voltage-states0", "voltage-states1", "voltage-states2",
-            "voltage-states3", "voltage-states4", "voltage-states5",
-            "perf-states", "compatible", "device_type", "reg",
-            "gpu-num-perf-states", "gpu-perf-map",
-            "gpu-core-count", "gpu-parent",
-            NULL
-        };
-        for (int i = 0; props[i]; i++) dump_prop(entry, props[i]);
-        fflush(stdout);
-    }
-
-    // Recurse children (max depth 6)
-    if (depth < 6) {
-        io_iterator_t children;
-        if (IORegistryEntryGetChildIterator(entry, kIODeviceTreePlane, &children) == KERN_SUCCESS) {
-            io_registry_entry_t child;
-            while ((child = IOIteratorNext(children))) {
-                scan_node(child, depth + 1);
-                IOObjectRelease(child);
-            }
-            IOObjectRelease(children);
-        }
-    }
-}
+// Try loading the dopamine krw plugin directly
+typedef struct {
+    const char *name;
+    int (*kread)(uint64_t addr, void *buf, size_t len);
+    int (*kwrite)(void *buf, uint64_t addr, size_t len);
+    uint64_t (*kbase)(void);
+} krw_plugin_t;
 
 int main(void) {
-    printf("=== Device Tree GPU scan ===\n");
-    fflush(stdout);
+    // Try loading dopamine's krw plugin directly
+    const char *paths[] = {
+        "/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib",
+        "/var/jb/usr/lib/libkrw.0.dylib",
+        NULL
+    };
 
-    io_registry_entry_t root = IORegistryEntryFromPath(0, kIODeviceTreePlane ":/");
-    if (!root) { printf("No DT root\n"); return 1; }
-    scan_node(root, 0);
-    IOObjectRelease(root);
+    for (int pi = 0; paths[pi]; pi++) {
+        printf("Trying %s...\n", paths[pi]);
+        fflush(stdout);
+        void *h = dlopen(paths[pi], RTLD_NOW);
+        if (!h) { printf("  dlopen: %s\n", dlerror()); continue; }
 
-    printf("\n=== IOService GPU scan ===\n");
-    fflush(stdout);
-
-    CFMutableDictionaryRef match = IOServiceMatching("AppleARMIODevice");
-    io_iterator_t iter = 0;
-    kern_return_t kr = IOServiceGetMatchingServices(0, match, &iter);
-    if (kr == KERN_SUCCESS) {
-        io_service_t svc;
-        while ((svc = IOIteratorNext(iter))) {
-            io_name_t n;
-            IORegistryEntryGetName(svc, n);
-            if (strstr(n, "gpu") || strstr(n, "sgx") || strstr(n, "gfx") ||
-                strstr(n, "GPU") || strstr(n, "SGX") || strstr(n, "GFX")) {
-                printf("IOService GPU: %s\n", n);
-                const char *props[] = {
-                    "voltage-states0", "voltage-states1", "voltage-states2",
-                    "voltage-states3", "voltage-states4", "voltage-states5",
-                    "perf-states", "compatible", "reg",
-                    NULL
-                };
-                for (int i = 0; props[i]; i++) dump_prop(svc, props[i]);
-            }
-            IOObjectRelease(svc);
+        // Look for all exported symbols
+        const char *syms[] = {
+            "kbase", "kread", "kwrite",
+            "krw_kbase", "krw_kread", "krw_kwrite",
+            "kcall", "kopen", "kclose",
+            "krw_initializer",
+            NULL
+        };
+        for (int i = 0; syms[i]; i++) {
+            void *s = dlsym(h, syms[i]);
+            printf("  %s = %p\n", syms[i], s);
         }
-        IOObjectRelease(iter);
+        fflush(stdout);
+
+        // Try kbase
+        uint64_t (*kbase_fn)(void) = dlsym(h, "kbase");
+        if (kbase_fn) {
+            printf("  Calling kbase()...\n");
+            fflush(stdout);
+            uint64_t kb = kbase_fn();
+            printf("  kbase = 0x%llX\n", (unsigned long long)kb);
+            fflush(stdout);
+
+            if (kb != 0) {
+                // Try kread
+                int (*kread_fn)(uint64_t, void*, size_t) = dlsym(h, "kread");
+                if (kread_fn) {
+                    printf("  Calling kread(kbase, 16)...\n");
+                    fflush(stdout);
+                    uint8_t buf[16];
+                    int ret = kread_fn(kb, buf, 16);
+                    printf("  kread ret=%d, first 16 bytes: ", ret);
+                    for (int j = 0; j < 16; j++) printf("%02X", buf[j]);
+                    printf("\n");
+                    fflush(stdout);
+
+                    if (ret == 0) {
+                        // Read gPhysBase/gVirtBase at kbase+0x7E40D8
+                        uint64_t pair[2] = {0};
+                        ret = kread_fn(kb + 0x7E40D8, pair, 16);
+                        printf("  gPhysBase/gVirtBase read ret=%d\n", ret);
+                        printf("  gPhysBase=0x%llX gVirtBase=0x%llX\n",
+                            (unsigned long long)pair[0], (unsigned long long)pair[1]);
+                        fflush(stdout);
+
+                        // Scan __DATA for PMGR phys 0x20E000000
+                        printf("\n  Scanning __DATA for 0x20E000000...\n");
+                        int found = 0;
+                        uint64_t data_base = kb + 0x7DC000; // __DATA start
+                        uint8_t page[4096];
+                        for (uint64_t off = 0; off < 0xA8000 && found < 10; off += 4096) {
+                            ret = kread_fn(data_base + off, page, 4096);
+                            if (ret != 0) continue;
+                            for (int j = 0; j <= 4096 - 8; j += 8) {
+                                uint64_t val;
+                                memcpy(&val, page + j, 8);
+                                if (val == 0x20E000000ULL) {
+                                    uint64_t addr = data_base + off + j;
+                                    printf("  PMGR HIT at 0x%llX\n", (unsigned long long)addr);
+                                    // Read context: 8 u64 around it
+                                    uint64_t ctx[8];
+                                    kread_fn(addr - 32, ctx, 64);
+                                    for (int k = 0; k < 8; k++)
+                                        printf("    [%+d] 0x%llX%s\n", (k-4)*8,
+                                            (unsigned long long)ctx[k], k==4?" <--":"");
+                                    found++;
+                                    fflush(stdout);
+                                }
+                            }
+                        }
+                        printf("  PMGR refs found: %d\n", found);
+
+                        // Also scan for IO VA range (0xFFFFFFF03x)
+                        printf("\n  Scanning __DATA for IO VAs (0xFFFFFFF030-040)...\n");
+                        int iofound = 0;
+                        for (uint64_t off = 0; off < 0xA8000 && iofound < 30; off += 4096) {
+                            ret = kread_fn(data_base + off, page, 4096);
+                            if (ret != 0) continue;
+                            for (int j = 0; j <= 4096 - 8; j += 8) {
+                                uint64_t val;
+                                memcpy(&val, page + j, 8);
+                                if (val >= 0xFFFFFFF030000000ULL && val < 0xFFFFFFF040000000ULL) {
+                                    printf("    kaddr=0x%llX val=0x%llX\n",
+                                        (unsigned long long)(data_base + off + j), (unsigned long long)val);
+                                    iofound++;
+                                }
+                            }
+                        }
+                        printf("  IO VAs found: %d\n", iofound);
+                        fflush(stdout);
+                    }
+                }
+            }
+        }
+        dlclose(h);
+        break; // Only try first successful load
     }
 
     printf("\nDONE\n");
@@ -130,8 +141,8 @@ int main(void) {
 }
 CEOF
 
-echo "compile gpu_dt:"
-clang -o /tmp/gpu_dt /tmp/gpu_dt.c -framework IOKit -framework CoreFoundation -arch arm64 2>&1
+echo "compile:"
+clang -o /tmp/kread /tmp/kread.c -arch arm64 2>&1
 echo "rc=$?"
 cat > /tmp/ent.plist << 'EEOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -151,38 +162,9 @@ cat > /tmp/ent.plist << 'EEOF'
 </dict>
 </plist>
 EEOF
-ldid -S/tmp/ent.plist /tmp/gpu_dt 2>&1
-echo "run gpu_dt:"
-timeout 15 /tmp/gpu_dt 2>&1
+ldid -S/tmp/ent.plist /tmp/kread 2>&1
+echo "run:"
+timeout 30 /tmp/kread 2>&1
 echo "exit: $?"
 
-sec "DIMENTIO KERNEL READ"
-# Use dimentio to read kernel memory - find PMGR IO mapping
-KBASE=0xFFFFFFF01A35C000
-# Read at kbase+0x7E40D8 (gPhysBase/gVirtBase pair we found before)
-echo "gPhysBase/gVirtBase:"
-dimentio -r8 $((KBASE + 0x7E40D8)) 2>&1 | head -5
-dimentio -r8 $((KBASE + 0x7E40E0)) 2>&1 | head -5
-
-# Scan for 0x20E000000 in __DATA segment
-echo "Scanning __DATA for PMGR phys refs..."
-DATA_BASE=$((KBASE + 0x7DC000))
-for off in $(seq 0 4096 393216); do
-    addr=$((DATA_BASE + off))
-    # Read 4096 bytes and search for the pattern
-    result=$(dimentio -r4096 $addr 2>/dev/null | grep -i "20e000000" || true)
-    if [ -n "$result" ]; then
-        echo "HIT at offset $off: $result"
-    fi
-done
-
-# Also try reading CPU DVFM states via cpu-impl-reg
-echo "CPU DVFM via dimentio:"
-# cpu-impl-reg at phys 0x202050000 - but dimentio reads kernel virtual, not physical
-# Try kbase for DVFM table offset
-echo "voltage-states1 parsed as DVFM periods:"
-# From deploy20: voltage-states1 values are period-based, not frequency
-# freq = base_clock / period where base_clock ~= 24MHz * PLL_mult
-# Actually these are raw DVFS entries: [period_ns, voltage_uV] or similar
-
-sec "DONE21"
+sec "DONE22"
