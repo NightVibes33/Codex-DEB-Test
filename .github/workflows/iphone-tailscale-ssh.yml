@@ -65,7 +65,8 @@ jobs:
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:k.bin -in report.txt.gz -out report.enc
           openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -in k.bin -out k.enc
           echo "=== KEY ==="; base64 -w0 k.enc; echo
-          echo "=== DATA ==="; base64 -w0 report.enc; echo
+          echo "=== DATA ==="
+          base64 -w76 report.enc
           echo "=== END ==="
 
-# run-nonce: 1795937950
+# run-nonce: 1795938028
