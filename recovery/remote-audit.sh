@@ -2,10 +2,10 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "APPROACH A: JBCTL THEN BINARY"
+sec "INSPECT PRIMITIVES"
 cd /tmp
 
-cat > pmgr4.c << 'CEOF'
+cat > inspect.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <dlfcn.h>
@@ -14,13 +14,13 @@ cat > pmgr4.c << 'CEOF'
 #include <setjmp.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <mach/mach.h>
 
 static sigjmp_buf jmpbuf;
 static volatile int in_try = 0;
 void handler(int sig) { if (in_try) siglongjmp(jmpbuf, sig); _exit(128+sig); }
 #define TRY(label) do { in_try=1; int _sig=sigsetjmp(jmpbuf,1); if(_sig){printf("CRASH(%d) %s\n",_sig,label);fflush(stdout);in_try=0;break;}
 #define ENDTRY in_try=0; } while(0)
-
 extern char **environ;
 
 int main(void) {
@@ -29,173 +29,138 @@ int main(void) {
     printf("pid=%d uid=%d\n", getpid(), getuid());
     fflush(stdout);
 
-    // Step 1: Call jbctl proc_set_debugged on ourselves via posix_spawn
+    // proc_set_debugged first
     char pidstr[16];
     snprintf(pidstr, sizeof(pidstr), "%d", getpid());
     char *argv[] = {"/var/jb/usr/bin/jbctl", "proc_set_debugged", pidstr, NULL};
-    pid_t jpid;
-    int jrc = posix_spawn(&jpid, "/var/jb/usr/bin/jbctl", NULL, NULL, argv, environ);
-    printf("jbctl spawn rc=%d pid=%d\n", jrc, jpid);
-    if (jrc == 0) {
-        int status;
-        waitpid(jpid, &status, 0);
-        printf("jbctl exit=%d\n", WEXITSTATUS(status));
+    pid_t jpid; int jrc;
+    jrc = posix_spawn(&jpid, argv[0], NULL, NULL, argv, environ);
+    if (jrc == 0) { int st; waitpid(jpid, &st, 0); printf("debugged ok\n"); }
+    fflush(stdout);
+
+    void *h = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
+    if (!h) { printf("dlopen fail\n"); return 1; }
+
+    // Get ALL exported symbols
+    printf("\n=== SYMBOLS ===\n");
+    const char *syms[] = {
+        "jbclient_process_checkin",
+        "jbclient_root_get_physrw",
+        "jbclient_root_get_physrw_internal",
+        "physread32", "physread64", "physwrite32", "physwrite64",
+        "kread8", "kread16", "kread32", "kread64",
+        "kwrite8", "kwrite16", "kwrite32", "kwrite64",
+        "kcall", "kcall8",
+        "kbase", "proc_find", "proc_self",
+        "jbclient_root_get_pplrw",
+        "jbclient_root_steal_pplrw",
+        "pplrw_init",
+        "physrw_pte_init",
+        "libjailbreak_physrw_init",
+        "gPPLRWStatus",
+        "gPhysRWStatus",
+        NULL
+    };
+    for (int i = 0; syms[i]; i++) {
+        void *p = dlsym(h, syms[i]);
+        printf("  %s = %p\n", syms[i], p);
     }
     fflush(stdout);
 
-    // Step 2: Load libjailbreak
-    void *h = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
-    if (!h) { printf("dlopen fail: %s\n", dlerror()); return 1; }
+    // Check internal function pointer tables
+    // Look for primitives-related globals
+    printf("\n=== GLOBALS ===\n");
+    const char *globals[] = {
+        "gPrimitives", "gPPLRWStatus", "gPhysRWStatus",
+        "primitives_initialized", "physrw_dev",
+        NULL
+    };
+    for (int i = 0; globals[i]; i++) {
+        void *p = dlsym(h, globals[i]);
+        if (p) {
+            printf("  %s @ %p:", globals[i], p);
+            TRY("global read") {
+                uint64_t *q = (uint64_t*)p;
+                for (int j = 0; j < 4; j++) printf(" 0x%llX", (unsigned long long)q[j]);
+            } ENDTRY;
+            printf("\n");
+        } else {
+            printf("  %s = (null)\n", globals[i]);
+        }
+    }
+    fflush(stdout);
 
+    // Do checkin + physrw
     int (*checkin)(void) = dlsym(h, "jbclient_process_checkin");
     int (*get_physrw)(void) = dlsym(h, "jbclient_root_get_physrw");
-    uint32_t (*kr32)(uint64_t) = dlsym(h, "kread32");
-    uint64_t (*kr64)(uint64_t) = dlsym(h, "kread64");
-    uint64_t (*pr64)(uint64_t) = dlsym(h, "physread64");
 
-    // Step 3: Try checkin
-    TRY("checkin") {
-        int rc = checkin();
-        printf("checkin rc=%d\n", rc);
-    } ENDTRY;
+    TRY("checkin") { printf("checkin=%d\n", checkin()); } ENDTRY;
+    fflush(stdout);
+    TRY("physrw") { printf("physrw=%d\n", get_physrw()); } ENDTRY;
+    fflush(stdout);
 
-    // Step 4: Try physrw
-    TRY("physrw") {
-        int rc = get_physrw();
-        printf("physrw rc=%d\n", rc);
-    } ENDTRY;
+    // Check globals AFTER init
+    printf("\n=== GLOBALS AFTER INIT ===\n");
+    for (int i = 0; globals[i]; i++) {
+        void *p = dlsym(h, globals[i]);
+        if (p) {
+            printf("  %s:", globals[i]);
+            TRY("post-init") {
+                uint64_t *q = (uint64_t*)p;
+                for (int j = 0; j < 8; j++) printf(" 0x%llX", (unsigned long long)q[j]);
+            } ENDTRY;
+            printf("\n");
+        }
+    }
+    fflush(stdout);
 
-    // Step 5: Validate
-    TRY("kread32") {
-        uint32_t v = kr32(0xFFFFFFF01A35C000ULL);
-        printf("kbase magic=0x%08X (want FEEDFACF)\n", v);
-    } ENDTRY;
+    // Dump first 32 bytes of physread64 function to understand what it does
+    printf("\n=== PHYSREAD64 CODE ===\n");
+    void *pr64 = dlsym(h, "physread64");
+    if (pr64) {
+        uint32_t *code = (uint32_t*)pr64;
+        for (int i = 0; i < 16; i++) {
+            printf("  +%02X: %08X\n", i*4, code[i]);
+        }
+    }
+    fflush(stdout);
 
-    TRY("physread") {
-        uint64_t v = pr64(0x20E000000ULL);
-        printf("PMGR[0]=0x%016llX\n", (unsigned long long)v);
-    } ENDTRY;
+    // Also dump kread64
+    printf("\n=== KREAD64 CODE ===\n");
+    void *kr64 = dlsym(h, "kread64");
+    if (kr64) {
+        uint32_t *code = (uint32_t*)kr64;
+        for (int i = 0; i < 16; i++) {
+            printf("  +%02X: %08X\n", i*4, code[i]);
+        }
+    }
+    fflush(stdout);
 
-    printf("DONE_A\n");
+    // Try host_get_special_port for kernel task
+    printf("\n=== HOST PORTS ===\n");
+    mach_port_t host = mach_host_self();
+    for (int port_id = 1; port_id <= 10; port_id++) {
+        mach_port_t sp = MACH_PORT_NULL;
+        kern_return_t kr = host_get_special_port(host, HOST_LOCAL_NODE, port_id, &sp);
+        if (kr == KERN_SUCCESS && sp != MACH_PORT_NULL) {
+            printf("  special_port[%d] = 0x%X\n", port_id, sp);
+        }
+    }
+    // Try port 4 (HOST_PRIV) specifically
+    mach_port_t hp = MACH_PORT_NULL;
+    kern_return_t kr = host_get_special_port(host, HOST_LOCAL_NODE, 4, &hp);
+    printf("  host_priv port: kr=%d port=0x%X\n", kr, hp);
+    fflush(stdout);
+
+    printf("\nDONE\n");
     return 0;
 }
 CEOF
-clang -o /tmp/pmgr4 /tmp/pmgr4.c -arch arm64 2>&1
+clang -o /tmp/inspect /tmp/inspect.c -arch arm64 2>&1
 echo "compile=$?"
-ldid -S/tmp/ent.plist /tmp/pmgr4 2>&1
-timeout 10 /tmp/pmgr4 2>&1
+ldid -S/tmp/ent.plist /tmp/inspect 2>&1
+echo "run:"
+timeout 10 /tmp/inspect 2>&1
 echo "exit=$?"
 
-sec "APPROACH B: LAUNCHD VIA BOOTSTRAP"
-# Write binary that outputs to file
-cat > pmgr5.c << 'C5EOF'
-#include <stdio.h>
-#include <stdint.h>
-#include <dlfcn.h>
-#include <unistd.h>
-#include <signal.h>
-#include <setjmp.h>
-
-static sigjmp_buf jmpbuf;
-static volatile int in_try = 0;
-void handler(int sig) { if (in_try) siglongjmp(jmpbuf, sig); _exit(128+sig); }
-#define TRY(label) do { in_try=1; int _sig=sigsetjmp(jmpbuf,1); if(_sig){fprintf(f,"CRASH(%d) %s\n",_sig,label);fflush(f);in_try=0;break;}
-#define ENDTRY in_try=0; } while(0)
-
-int main(void) {
-    signal(SIGSEGV, handler);
-    signal(SIGBUS, handler);
-    FILE *f = fopen("/tmp/pmgr5_out.txt","w");
-    if(!f) return 1;
-    fprintf(f,"pid=%d uid=%d ppid=%d\n",getpid(),getuid(),getppid());
-
-    void *h = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
-    if (!h) { fprintf(f,"dlopen fail\n"); fclose(f); return 1; }
-
-    int (*checkin)(void) = dlsym(h, "jbclient_process_checkin");
-    int (*get_physrw)(void) = dlsym(h, "jbclient_root_get_physrw");
-    uint32_t (*kr32)(uint64_t) = dlsym(h, "kread32");
-    uint64_t (*pr64)(uint64_t) = dlsym(h, "physread64");
-
-    TRY("checkin") {
-        int rc = checkin();
-        fprintf(f,"checkin rc=%d\n",rc);
-    } ENDTRY;
-
-    TRY("physrw") {
-        int rc = get_physrw();
-        fprintf(f,"physrw rc=%d\n",rc);
-    } ENDTRY;
-
-    TRY("magic") {
-        uint32_t v = kr32(0xFFFFFFF01A35C000ULL);
-        fprintf(f,"kbase magic=0x%08X\n",v);
-    } ENDTRY;
-
-    TRY("pmgr") {
-        for(int i=0;i<8;i++){
-            uint64_t v = pr64(0x20E000000ULL + i*4);
-            fprintf(f,"PMGR[0x%02X]=0x%016llX\n",i*4,(unsigned long long)v);
-        }
-    } ENDTRY;
-
-    fprintf(f,"DONE_B\n");
-    fclose(f);
-    return 0;
-}
-C5EOF
-clang -o /tmp/pmgr5 /tmp/pmgr5.c -arch arm64 2>&1
-ldid -S/tmp/ent.plist /tmp/pmgr5 2>&1
-chmod 755 /tmp/pmgr5
-
-# Try multiple launchd loading approaches
-cat > /tmp/com.oc.pmgr5.plist << 'PEOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.oc.pmgr5</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/tmp/pmgr5</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>UserName</key>
-    <string>root</string>
-</dict>
-</plist>
-PEOF
-
-# Try bootstrap system (iOS 15+ way)
-launchctl bootstrap system /tmp/com.oc.pmgr5.plist 2>&1
-echo "bootstrap rc=$?"
-sleep 3
-echo "=== OUTPUT B ==="
-cat /tmp/pmgr5_out.txt 2>&1
-launchctl bootout system/com.oc.pmgr5 2>&1 || true
-
-# If bootstrap didn't work, try legacy load from /tmp
-if [ ! -f /tmp/pmgr5_out.txt ]; then
-    echo "bootstrap failed, trying legacy load..."
-    launchctl load /tmp/com.oc.pmgr5.plist 2>&1
-    echo "load rc=$?"
-    sleep 3
-    cat /tmp/pmgr5_out.txt 2>&1
-    launchctl unload /tmp/com.oc.pmgr5.plist 2>&1 || true
-fi
-
-sec "APPROACH C: DIMENTIO PIPE"
-# Use dimentio's working kread to read specific addresses
-# dimentio can read kernel memory — let's leverage that
-# Check if dimentio has any options for reading addresses
-dimentio -h 2>&1 || true
-echo "---"
-# Try passing an address to dimentio (some builds support this)
-dimentio -r 0x20E000000 2>&1 || true
-echo "---"
-# Check dimentio version/capabilities
-strings /var/jb/usr/bin/dimentio 2>/dev/null | grep -i 'read\|write\|phys\|kread\|usage\|help' | head -20
-
-sec "DONE33"
+sec "DONE34"
