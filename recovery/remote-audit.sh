@@ -2,10 +2,10 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "LIBKRW WITH DEBUGGED"
+sec "LIBKRW TEST"
 cd /tmp
 
-cat > krw_test.c << 'CEOF'
+cat > krw2.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <dlfcn.h>
@@ -31,145 +31,138 @@ int main(void) {
     // proc_set_debugged
     char pidstr[16];
     snprintf(pidstr, sizeof(pidstr), "%d", getpid());
-    char *argv[] = {"/var/jb/usr/bin/jbctl", "proc_set_debugged", pidstr, NULL};
-    pid_t jpid; posix_spawn(&jpid, argv[0], NULL, NULL, argv, environ);
-    int st; waitpid(jpid, &st, 0);
+    char *a[] = {"/var/jb/usr/bin/jbctl", "proc_set_debugged", pidstr, NULL};
+    pid_t jp; posix_spawn(&jp, a[0], NULL, NULL, a, environ);
+    int st; waitpid(jp, &st, 0);
     printf("debugged\n"); fflush(stdout);
 
-    // Load libjailbreak and do checkin first
+    // Load libjailbreak and checkin
     void *jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
     if (jb) {
-        int (*checkin)(void) = dlsym(jb, "jbclient_process_checkin");
-        TRY("jb_checkin") {
-            printf("jb checkin=%d\n", checkin());
-        } ENDTRY;
+        int (*ci)(void) = dlsym(jb, "jbclient_process_checkin");
+        TRY("checkin") { printf("checkin=%d\n", ci()); } ENDTRY;
     }
     fflush(stdout);
 
-    // Now try libkrw
+    // Load libkrw
     printf("\n=== LIBKRW ===\n");
     void *krw = dlopen("/var/jb/usr/lib/libkrw.0.dylib", RTLD_NOW);
-    if (!krw) {
-        printf("libkrw dlopen fail: %s\n", dlerror());
-        // Try loading the dopamine plugin directly
-        krw = dlopen("/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib", RTLD_NOW);
-        if (!krw) printf("dopamine plugin fail: %s\n", dlerror());
-    }
-    if (!krw) { printf("No libkrw\n"); goto try_direct; }
-    printf("libkrw loaded\n");
-
-    // libkrw API
-    int (*kread)(uint64_t, void*, size_t) = dlsym(krw, "kread");
-    int (*kwrite)(uint64_t, const void*, size_t) = dlsym(krw, "kwrite");
-    uint64_t (*kbase_fn)(void) = dlsym(krw, "kbase");
-
-    // Also look for krw_initializer
-    void *(*krw_init)(void) = dlsym(krw, "krw_initializer");
-
-    printf("kread=%p kwrite=%p kbase=%p krw_init=%p\n", kread, kwrite, kbase_fn, krw_init);
+    printf("libkrw=%p err=%s\n", krw, krw ? "ok" : dlerror());
     fflush(stdout);
 
-    // Try kbase
-    if (kbase_fn) {
-        TRY("kbase") {
-            uint64_t kb = kbase_fn();
-            printf("kbase()=0x%llX\n", (unsigned long long)kb);
-        } ENDTRY;
-    }
-    fflush(stdout);
-
-    // Try kread
-    if (kread) {
-        uint64_t val = 0;
-        TRY("kread") {
-            int rc = kread(0xFFFFFFF01A35C000ULL, &val, 8);
-            printf("kread rc=%d val=0x%llX\n", rc, (unsigned long long)val);
-        } ENDTRY;
-
-        uint32_t magic = 0;
-        TRY("kread32") {
-            int rc = kread(0xFFFFFFF01A35C000ULL, &magic, 4);
-            printf("kread32 rc=%d magic=0x%08X (want FEEDFACF)\n", rc, magic);
-        } ENDTRY;
-    }
-    fflush(stdout);
-
-try_direct:
-    // Also try: call libjailbreak_physrw_init directly
-    printf("\n=== DIRECT PHYSRW INIT ===\n");
-    if (jb) {
-        void (*physrw_init)(void*, void*) = dlsym(jb, "libjailbreak_physrw_init");
-        printf("libjailbreak_physrw_init = %p\n", physrw_init);
-
-        // Also look for internal XPC functions
-        const char *xpc_syms[] = {
-            "jbclient_xpc_connect",
-            "jbdswProcessBinary",
-            "jbd_connect",
-            "xpc_connection_create_mach_service",
+    if (krw) {
+        // List ALL symbols from libkrw
+        const char *names[] = {
+            "kread", "kwrite", "kbase", "kread_buf", "kwrite_buf",
+            "krw_kbase", "krw_kread", "krw_kwrite",
+            "krw_kread32", "krw_kread64", "krw_kwrite32", "krw_kwrite64",
+            "kreadbuf", "kwritebuf",
             NULL
         };
-        for (int i = 0; xpc_syms[i]; i++) {
-            void *p = dlsym(jb, xpc_syms[i]);
-            if (p) printf("  %s = %p\n", xpc_syms[i], p);
-        }
-
-        // Check all nm symbols for anything physrw/prim related
-        // Let's look at what functions reference gPrimitives
-        void *gp = dlsym(jb, "gPrimitives");
-        printf("gPrimitives = %p\n", gp);
-
-        // Try libjailbreak_physrw_init with NULL args (might set up defaults)
-        if (physrw_init) {
-            TRY("physrw_init(0,0)") {
-                physrw_init(NULL, NULL);
-                printf("physrw_init called\n");
-            } ENDTRY;
+        for (int i = 0; names[i]; i++) {
+            void *p = dlsym(krw, names[i]);
+            if (p) printf("  %s = %p\n", names[i], p);
         }
         fflush(stdout);
 
-        // Check gPrimitives again
-        if (gp) {
-            uint64_t *q = (uint64_t*)gp;
-            printf("gPrimitives after init:");
-            TRY("gp_read") {
-                for (int i = 0; i < 8; i++) printf(" 0x%llX", (unsigned long long)q[i]);
+        // Try the standard kread
+        int (*kread)(uint64_t, void*, size_t) = dlsym(krw, "kread");
+        int (*kreadbuf)(uint64_t, void*, size_t) = dlsym(krw, "kreadbuf");
+
+        if (kread) {
+            uint32_t magic = 0;
+            TRY("kread4") {
+                int rc = kread(0xFFFFFFF01A35C000ULL, &magic, 4);
+                printf("kread(kbase,4) rc=%d magic=0x%08X\n", rc, magic);
             } ENDTRY;
-            printf("\n");
+        }
+        if (kreadbuf) {
+            uint32_t magic = 0;
+            TRY("kreadbuf4") {
+                int rc = kreadbuf(0xFFFFFFF01A35C000ULL, &magic, 4);
+                printf("kreadbuf(kbase,4) rc=%d magic=0x%08X\n", rc, magic);
+            } ENDTRY;
         }
     }
     fflush(stdout);
 
-    // Try using dimentio's kread by looking at how it works
-    // dimentio finds kbase by scanning NVRAM for boot-nonce
-    // Let's see if we can find kernel task port via bootstrap
-    printf("\n=== BOOTSTRAP PORTS ===\n");
-    TRY("bootstrap") {
-        #include <mach/mach.h>
-        mach_port_t bp;
-        task_get_bootstrap_port(mach_task_self(), &bp);
-        printf("bootstrap port = 0x%X\n", bp);
+    // Also try loading dopamine plugin directly and calling krw_initializer
+    printf("\n=== DOPAMINE PLUGIN ===\n");
+    void *dp = dlopen("/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib", RTLD_NOW);
+    printf("dopamine plugin=%p\n", dp);
+    if (dp) {
+        // krw_initializer returns a struct with function pointers
+        void* (*init)(void) = dlsym(dp, "krw_initializer");
+        void* (*kcall_fn)(void) = dlsym(dp, "kcall");
+        printf("krw_initializer=%p kcall=%p\n", init, kcall_fn);
 
-        // Try looking up jailbreakd service
-        mach_port_t jbd_port;
-        kern_return_t kr;
-        kr = bootstrap_look_up(bp, "com.opa334.jailbreakd", &jbd_port);
-        printf("jailbreakd lookup: kr=%d port=0x%X\n", kr, jbd_port);
+        if (init) {
+            TRY("krw_initializer") {
+                void *result = init();
+                printf("krw_initializer() = %p\n", result);
+                if (result) {
+                    // The initializer returns a struct with function pointers
+                    // Typically: { kbase, kread, kwrite, ... }
+                    uint64_t *ptrs = (uint64_t*)result;
+                    for (int i = 0; i < 8; i++) {
+                        printf("  init_result[%d] = 0x%llX\n", i, (unsigned long long)ptrs[i]);
+                    }
+                }
+            } ENDTRY;
+        }
+    }
+    fflush(stdout);
 
-        kr = bootstrap_look_up(bp, "cy:com.saurik.substrated", &jbd_port);
-        printf("substrated lookup: kr=%d port=0x%X\n", kr, jbd_port);
-    } ENDTRY;
+    // Last resort: try calling libjailbreak_physrw_init with crafted args
+    printf("\n=== PHYSRW_INIT ===\n");
+    if (jb) {
+        // Looking at the decompiled code, libjailbreak_physrw_init likely takes
+        // function pointers for physread and physwrite
+        // Let's try calling jbclient_root_get_physrw after a fresh dlopen
+
+        // Close and reopen libjailbreak
+        dlclose(jb);
+        jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
+
+        int (*get_physrw)(void) = dlsym(jb, "jbclient_root_get_physrw");
+        uint64_t (*pr64)(uint64_t) = dlsym(jb, "physread64");
+
+        // Checkin again
+        int (*ci2)(void) = dlsym(jb, "jbclient_process_checkin");
+        TRY("ci2") { printf("checkin2=%d\n", ci2()); } ENDTRY;
+
+        // physrw
+        TRY("physrw2") {
+            int rc = get_physrw();
+            printf("physrw2=%d\n", rc);
+        } ENDTRY;
+
+        // Check gPrimitives again
+        void *gp = dlsym(jb, "gPrimitives");
+        if (gp) {
+            uint64_t *q = (uint64_t*)gp;
+            printf("gPrimitives:");
+            for (int i = 0; i < 8; i++) printf(" %llX", (unsigned long long)q[i]);
+            printf("\n");
+        }
+
+        // Try reading
+        TRY("pr64") {
+            uint64_t v = pr64(0x20E000000ULL);
+            printf("PMGR=0x%llX\n", (unsigned long long)v);
+        } ENDTRY;
+    }
     fflush(stdout);
 
     printf("\nDONE\n");
     return 0;
 }
 CEOF
-clang -o /tmp/krw_test /tmp/krw_test.c -arch arm64 -framework CoreFoundation 2>&1
+clang -o /tmp/krw2 /tmp/krw2.c -arch arm64 2>&1
 echo "compile=$?"
-ldid -S/tmp/ent.plist /tmp/krw_test 2>&1
+ldid -S/tmp/ent.plist /tmp/krw2 2>&1
 echo "run:"
-timeout 15 /tmp/krw_test 2>&1
+timeout 15 /tmp/krw2 2>&1
 echo "exit=$?"
 
-sec "DONE35"
+sec "DONE36"
