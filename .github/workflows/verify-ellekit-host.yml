@@ -22,6 +22,10 @@ jobs:
             test -s "$f"
             echo "HTTP 200: $f"
           done
+          grep -Fx 'Components: main' Release
+          grep -Fx 'Codename: ios' Release
+          grep -Fx 'Architectures: iphoneos-arm64' Release
+          echo 'sileo_required_release_fields=verified'
           curl -fsSL --retry 2 --max-time 20 "$base/debs/ellekit_1.1.3_iphoneos-arm64.deb" -o ellekit.deb
           echo 'b6fa34a45629f1eba602678d3322ad06d077b52e015223f99a989883652b277b  ellekit.deb' | sha256sum -c -
           dpkg-deb -f ellekit.deb Package Version Architecture
