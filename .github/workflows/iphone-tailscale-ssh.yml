@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Check Sileo mirror cache and architecture
+      - name: Verify current ElleKit installation
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -40,22 +40,11 @@ jobs:
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
           sshpass -e ssh "${opts[@]}" mobile@"$HOST" /var/jb/usr/bin/sh -s <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          echo '=== DPKG ARCHITECTURE ==='
-          dpkg --print-architecture
-          dpkg --print-foreign-architectures
-          echo '=== MIRROR CACHE ==='
-          for p in /var/jb/var/lib/apt/lists /var/jb/var/lib/apt/sileolists /var/jb/var/mobile/Library/Caches /var/mobile/Library/Caches; do
-            [ -d "$p" ] || continue
-            find "$p" -maxdepth 4 -type f -iname '*ellekit-rootless-mirror*' 2>/dev/null | while IFS= read -r f; do
-              echo "cache=$(basename "$f")"
-              wc -c < "$f"
-              grep -E '^(Package|Architecture|Components|Codename|Filename|SHA256|Version):' "$f" 2>/dev/null | head -n 12
-            done
-          done
-          echo '=== SOURCE ENTRY ==='
-          for f in /var/jb/etc/apt/sources.list /var/jb/etc/apt/sources.list.d/*; do
-            [ -f "$f" ] || continue
-            grep -B 1 -A 3 'ellekit-rootless-mirror.vercel.app' "$f" 2>/dev/null | head -n 10
+          echo '=== ELLEKIT PACKAGE STATUS ==='
+          dpkg-query -s ellekit 2>/dev/null | grep -E '^(Package|Status|Version|Architecture):' || true
+          echo '=== LOADER FILES ==='
+          for p in /var/jb/usr/lib/TweakLoader.dylib /var/jb/usr/lib/TweakInject /var/jb/Library/MobileSubstrate/DynamicLibraries; do
+            if [ -e "$p" ]; then ls -ld "$p"; else echo "missing $p"; fi
           done
           echo '=== END ==='
           REMOTE
