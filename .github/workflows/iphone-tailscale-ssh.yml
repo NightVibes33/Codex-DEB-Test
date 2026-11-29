@@ -19,7 +19,7 @@ jobs:
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Recover compatible remaining original packages
+      - name: Restore checksum verified original CCSupport and IPonCC
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -38,6 +38,11 @@ jobs:
           test -s "$HOME/.ssh/known_hosts"
           chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
+          curl -fsSL --retry 2 --max-time 30 'https://opa334.github.io/debs/com.opa334.ccsupport_1.3.13-2_iphoneos-arm64.deb' -o ccsupport.deb
+          echo '5d59f00755bf40d21bfa86e75e121b561a23ab1cad9632fbeede8563ef65bfde  ccsupport.deb' | sha256sum -c -
+          test "$(dpkg-deb -f ccsupport.deb Package)" = com.opa334.ccsupport
+          test "$(dpkg-deb -f ccsupport.deb Architecture)" = iphoneos-arm64
+          sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'umask 077; cat > /var/mobile/Media/ccsupport-original-recovery.deb' < ccsupport.deb
           {
             printf '%s\n' "$SSHPASS"
             cat <<'REMOTE'
@@ -47,37 +52,14 @@ jobs:
           saved=/var/mobile/Media/Erika/SavedPackages
           backup=/var/mobile/Media/tweak-recovery-before-restore
           mkdir -p "$backup"
-          echo '=== RESTORE REMAINING ORIGINAL PACKAGES ==='
-          for p in "$saved"/git_*.deb "$saved"/idevicerestore_*.deb "$saved"/com.iamdega.mginspector_*.deb "$saved"/com.0xkuj.iparanger_*.deb "$saved"/u.blanxd.iponcc_*.deb "$saved"/u.blanxd.opensshcc_*.deb; do
-            [ -f "$p" ] || continue
-            pkg=$(dpkg-deb -f "$p" Package)
-            echo "=== $pkg ==="
-            test "$(dpkg-deb -f "$p" Architecture)" = iphoneos-arm64 || continue
-            if dpkg-query -s "$pkg" 2>/dev/null | grep -q '^Status: install ok installed$'; then
-              echo "already_installed=$pkg"
-              continue
-            fi
-            if apt-get -s --no-remove install "$p" > "$backup/plan-$pkg.txt" 2>&1 && ! grep -q '^Remv ' "$backup/plan-$pkg.txt" && ! grep -Eq '^Inst (openssh|openssh-server|openssh-client|ellekit|dpkg|apt|libc6)( |:)' "$backup/plan-$pkg.txt"; then
-              grep -E '^(Inst|Conf)|newly installed' "$backup/plan-$pkg.txt" || true
-              if DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install "$p" </dev/null > "$backup/install-$pkg.txt" 2>&1; then
-                echo "restored=$pkg"
-              else
-                tail -n 8 "$backup/install-$pkg.txt"
-                echo "blocked=$pkg"
-              fi
-            else
-              tail -n 8 "$backup/plan-$pkg.txt"
-              echo "blocked=$pkg"
-            fi
-          done
-          echo '=== VERIFY ALL RESTORED PACKAGES ==='
-          for pkg in ellekit preferenceloader com.ryannair05.cylinder com.cydiageek.chargingbanner com.dave1482.powerapp git idevicerestore com.iamdega.mginspector com.0xkuj.iparanger u.blanxd.iponcc u.blanxd.opensshcc; do
-            if dpkg-query -s "$pkg" 2>/dev/null | grep -q '^Status: install ok installed$'; then dpkg-query -W "$pkg"; else echo "not_installed=$pkg"; fi
-          done
-          echo '=== PACKAGE AUDIT ==='
-          dpkg --audit 2>&1 | head -n 20
-          echo '=== TWEAK FILES ==='
-          find /var/jb/usr/lib/TweakInject -maxdepth 1 -type f -name '*.dylib' -exec basename {} \;
+          p=/var/mobile/Media/ccsupport-original-recovery.deb
+          echo '5d59f00755bf40d21bfa86e75e121b561a23ab1cad9632fbeede8563ef65bfde  /var/mobile/Media/ccsupport-original-recovery.deb' | sha256sum -c -
+          echo '=== RESTORE VERIFIED ORIGINAL CCSUPPORT AND IPONCC ==='
+          apt-get -s --no-remove install "$p" "$saved/u.blanxd.iponcc_v1.6_iphoneos-arm64.deb" > "$backup/ccsupport-iponcc-plan.txt" 2>&1
+          cat "$backup/ccsupport-iponcc-plan.txt"
+          if grep -Eq '^Remv |^Inst (openssh|openssh-server|openssh-client|ellekit|dpkg|apt|libc6)( |:)' "$backup/ccsupport-iponcc-plan.txt"; then echo 'unsafe plan rejected'; exit 1; fi
+          DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install "$p" "$saved/u.blanxd.iponcc_v1.6_iphoneos-arm64.deb" </dev/null
+          dpkg-query -s com.opa334.ccsupport u.blanxd.iponcc | grep -E '^(Package|Status|Version):'
           echo '=== END ==='
           REMOTE
           } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
