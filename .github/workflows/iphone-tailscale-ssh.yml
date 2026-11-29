@@ -16,10 +16,13 @@ jobs:
       name: TAILSCALE_AUTHKEY-
     timeout-minutes: 12
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: recovery
       - uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-      - name: Restore checksum verified original CCSupport and IPonCC
+      - name: Read-only state audit (output encrypted, public log shows ciphertext only)
         env:
           HOST: 100.96.37.124
           SSHPASS: ${{ secrets.IPAD_PASSWORD }}
@@ -28,38 +31,37 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends sshpass openssh-client >/dev/null
-          mkdir -p "$HOME/.ssh"
-          chmod 0700 "$HOME/.ssh"
+          mkdir -p "$HOME/.ssh"; chmod 0700 "$HOME/.ssh"
           for attempt in $(seq 1 10); do
             if ssh-keyscan -T 8 -H "$HOST" > "$HOME/.ssh/known_hosts" 2>/dev/null && [ -s "$HOME/.ssh/known_hosts" ]; then break; fi
             sudo tailscale ping --timeout=5s --c 1 "$HOST" || true
             sleep 5
           done
           test -s "$HOME/.ssh/known_hosts"
-          chmod 0600 "$HOME/.ssh/known_hosts"
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20)
-          curl -fsSL --retry 2 --max-time 30 'https://opa334.github.io/debs/com.opa334.ccsupport_1.3.13-2_iphoneos-arm64.deb' -o ccsupport.deb
-          echo '5d59f00755bf40d21bfa86e75e121b561a23ab1cad9632fbeede8563ef65bfde  ccsupport.deb' | sha256sum -c -
-          test "$(dpkg-deb -f ccsupport.deb Package)" = com.opa334.ccsupport
-          test "$(dpkg-deb -f ccsupport.deb Architecture)" = iphoneos-arm64
-          sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'umask 077; cat > /var/mobile/Media/ccsupport-original-recovery.deb' < ccsupport.deb
+          cat > pub.pem <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAuNtkAcojnx0xtGC1Xx22
+          Tsk7wPPvB5mVxGffpyFoN5RJiZH8m5qeaPJZLzwVKRF5JSKTSF7O3nMPEP56vE7c
+          0XC15bf2NXLkbQeUEp3GvlY3fZ6L7dJbWF1lJoGMl6uP6c3BRkMw+jmZK8nFnvVB
+          UlBtxIRWksMerBc7fwwrHVXKGKou6fLJd5idQPPQKwwPujQF7ZEs+TVsKc5fz9fh
+          TkrmtwGheIu/EhjMT0r9HMcub+RDX3OD5j33nXuZY9GkD38XXXCYnBcFm+cf27t6
+          Zon7SbsCyTEPpK5YUY7IeCgzIoihAH8LdpmhSRXTRPdNm3fABhOJsbTX3tvULMpG
+          T5K4LvhBtD5dACPkw7QLVpLqu2twpzK0+VhS1sPj80F/8UAT4dT+R3IjqQ5r6g3v
+          z4K/2B+qfb1beFkJJg9T3hAWHH96nSQQrAbW6/P2EyFPzNALotWAuBpR1guz8FcE
+          5kW1NURpMxQMm508wbOFF5spQ0X9WuzDyEI+P2JoqyvrAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' pub.pem
           {
             printf '%s\n' "$SSHPASS"
-            cat <<'REMOTE'
-          export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH
-          set -eu
-          test "$(id -u)" = 0
-          saved=/var/mobile/Media/Erika/SavedPackages
-          backup=/var/mobile/Media/tweak-recovery-before-restore
-          mkdir -p "$backup"
-          p=/var/mobile/Media/ccsupport-original-recovery.deb
-          echo '5d59f00755bf40d21bfa86e75e121b561a23ab1cad9632fbeede8563ef65bfde  /var/mobile/Media/ccsupport-original-recovery.deb' | sha256sum -c -
-          echo '=== RESTORE VERIFIED ORIGINAL CCSUPPORT AND IPONCC ==='
-          apt-get -s --no-remove install "$p" "$saved/u.blanxd.iponcc_v1.6_iphoneos-arm64.deb" > "$backup/ccsupport-iponcc-plan.txt" 2>&1
-          cat "$backup/ccsupport-iponcc-plan.txt"
-          if grep -Eq '^Remv |^Inst (openssh|openssh-server|openssh-client|ellekit|dpkg|apt|libc6)( |:)' "$backup/ccsupport-iponcc-plan.txt"; then echo 'unsafe plan rejected'; exit 1; fi
-          DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install "$p" "$saved/u.blanxd.iponcc_v1.6_iphoneos-arm64.deb" </dev/null
-          dpkg-query -s com.opa334.ccsupport u.blanxd.iponcc | grep -E '^(Package|Status|Version):'
-          echo '=== END ==='
-          REMOTE
-          } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s'
+            cat recovery/remote-audit.sh
+          } | sshpass -e ssh "${opts[@]}" mobile@"$HOST" 'SHELL_PATH="$(command -v sh || true)"; [ -n "$SHELL_PATH" ] || SHELL_PATH=/var/jb/bin/sh; exec sudo -S -p "" "$SHELL_PATH" -s' > report.txt 2>&1 || echo "remote exit $?"
+          wc -c report.txt
+          gzip -9 report.txt
+          openssl rand -out k.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:k.bin -in report.txt.gz -out report.enc
+          openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -in k.bin -out k.enc
+          echo "=== KEY ==="; base64 -w0 k.enc; echo
+          echo "=== DATA ==="; base64 -w0 report.enc; echo
+          echo "=== END ==="
