@@ -2,10 +2,10 @@ export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/
 set +e
 sec() { echo; echo "######## $* ########"; }
 
-sec "LIBKRW TEST"
+sec "KREAD RECON"
 cd /tmp
 
-cat > krw2.c << 'CEOF'
+cat > kread_recon.c << 'CEOF'
 #include <stdio.h>
 #include <stdint.h>
 #include <dlfcn.h>
@@ -23,134 +23,198 @@ void handler(int sig) { if (in_try) siglongjmp(jmpbuf, sig); _exit(128+sig); }
 #define ENDTRY in_try=0; } while(0)
 extern char **environ;
 
+static int (*kread_fn)(uint64_t, void*, size_t);
+static int (*kwrite_fn)(uint64_t, const void*, size_t);
+
+uint64_t kr64(uint64_t addr) {
+    uint64_t val = 0;
+    kread_fn(addr, &val, 8);
+    return val;
+}
+uint32_t kr32(uint64_t addr) {
+    uint32_t val = 0;
+    kread_fn(addr, &val, 4);
+    return val;
+}
+void kreadbuf(uint64_t addr, void *buf, size_t len) {
+    kread_fn(addr, buf, len);
+}
+
 int main(void) {
     signal(SIGSEGV, handler);
     signal(SIGBUS, handler);
-    printf("pid=%d uid=%d\n", getpid(), getuid());
 
-    // proc_set_debugged
-    char pidstr[16];
-    snprintf(pidstr, sizeof(pidstr), "%d", getpid());
+    // proc_set_debugged + checkin
+    char pidstr[16]; snprintf(pidstr, sizeof(pidstr), "%d", getpid());
     char *a[] = {"/var/jb/usr/bin/jbctl", "proc_set_debugged", pidstr, NULL};
     pid_t jp; posix_spawn(&jp, a[0], NULL, NULL, a, environ);
     int st; waitpid(jp, &st, 0);
-    printf("debugged\n"); fflush(stdout);
 
-    // Load libjailbreak and checkin
     void *jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
-    if (jb) {
-        int (*ci)(void) = dlsym(jb, "jbclient_process_checkin");
-        TRY("checkin") { printf("checkin=%d\n", ci()); } ENDTRY;
-    }
-    fflush(stdout);
+    int (*ci)(void) = dlsym(jb, "jbclient_process_checkin");
+    ci();
 
     // Load libkrw
-    printf("\n=== LIBKRW ===\n");
     void *krw = dlopen("/var/jb/usr/lib/libkrw.0.dylib", RTLD_NOW);
-    printf("libkrw=%p err=%s\n", krw, krw ? "ok" : dlerror());
+    if (!krw) { printf("no libkrw\n"); return 1; }
+    kread_fn = dlsym(krw, "kread");
+    kwrite_fn = dlsym(krw, "kwrite");
+    uint64_t (*kbase_fn)(void) = dlsym(krw, "kbase");
+    if (!kread_fn || !kbase_fn) { printf("no kread/kbase\n"); return 1; }
+
+    uint64_t kbase = kbase_fn();
+    printf("kbase=0x%llX\n", (unsigned long long)kbase);
+    printf("magic=0x%08X\n", kr32(kbase));
     fflush(stdout);
 
-    if (krw) {
-        // List ALL symbols from libkrw
-        const char *names[] = {
-            "kread", "kwrite", "kbase", "kread_buf", "kwrite_buf",
-            "krw_kbase", "krw_kread", "krw_kwrite",
-            "krw_kread32", "krw_kread64", "krw_kwrite32", "krw_kwrite64",
-            "kreadbuf", "kwritebuf",
-            NULL
-        };
-        for (int i = 0; names[i]; i++) {
-            void *p = dlsym(krw, names[i]);
-            if (p) printf("  %s = %p\n", names[i], p);
-        }
-        fflush(stdout);
+    // kernproc is at known address
+    uint64_t kernproc_ptr = 0xFFFFFFF01A486978ULL;
+    uint64_t kernproc = kr64(kernproc_ptr);
+    printf("kernproc=0x%llX\n", (unsigned long long)kernproc);
+    fflush(stdout);
 
-        // Try the standard kread
-        int (*kread)(uint64_t, void*, size_t) = dlsym(krw, "kread");
-        int (*kreadbuf)(uint64_t, void*, size_t) = dlsym(krw, "kreadbuf");
+    // On XNU, IO mappings are done via ml_io_map which uses IODeviceMemory
+    // The PMGR is mapped via the IOService tree
+    // We need to find the virtual address for physical 0x20E000000
 
-        if (kread) {
-            uint32_t magic = 0;
-            TRY("kread4") {
-                int rc = kread(0xFFFFFFF01A35C000ULL, &magic, 4);
-                printf("kread(kbase,4) rc=%d magic=0x%08X\n", rc, magic);
-            } ENDTRY;
-        }
-        if (kreadbuf) {
-            uint32_t magic = 0;
-            TRY("kreadbuf4") {
-                int rc = kreadbuf(0xFFFFFFF01A35C000ULL, &magic, 4);
-                printf("kreadbuf(kbase,4) rc=%d magic=0x%08X\n", rc, magic);
-            } ENDTRY;
-        }
+    // Strategy: Scan the kernel's gIOKernelMemoryEntries or similar
+    // On A9 XNU, IO space is typically mapped starting at 0xFFFFFFF0F8000000
+    // The PMGR at phys 0x20E000000 should be in the IO map region
+
+    // Let's try the common A9 IO base mapping
+    // On iPhone 6s, the IO map typically starts around:
+    // VA = 0xFFFFFFF007004000 + (phys - io_base)
+    // But the exact mapping depends on the kernel slide
+
+    // Alternative: scan for PMGR signature patterns in IO space
+    // PMGR registers have known bit patterns
+
+    // First let's find the kernel slide
+    uint64_t slide = kbase - 0xFFFFFFF007004000ULL; // unslid base
+    printf("slide=0x%llX\n", (unsigned long long)slide);
+
+    // On XNU for A9, IO space (physical 0x200000000+) is mapped via
+    // ml_io_map into kernel virtual space. The mappings are stored
+    // in the IOMapper / IODeviceMemory structures.
+
+    // Let's scan for the actual gVirtBase/gPhysBase/gPhysSize globals
+    // These are in the __DATA.__data segment
+    // On A9 XNU: gVirtBase, gPhysBase, gPhysSize control VA<->PA mapping
+
+    // Another approach: use the kernel's pmap to translate phys->virt
+    // Or search for known PMGR register values
+
+    // Let's try reading known IO space addresses
+    // The ml_io_map on A9 creates mappings in a specific VA range
+    // Typically: 0xFFFFFFF0F8XXXXXX for IO-mapped peripherals
+
+    printf("\n=== IO MAPPING SCAN ===\n");
+
+    // Try different possible VA ranges for PMGR (phys 0x20E000000)
+    // On A9, arm-io is at phys 0x200000000
+    // PMGR offset from arm-io base = 0x0E000000
+    // The kernel maps arm-io children individually via ml_io_map
+
+    // Let's look at the IOService registry to find the PMGR mapping
+    // by reading the IODeviceMemory descriptor from the PMGR node
+
+    // But first, let's try brute-force: read a few candidate VA ranges
+    // On iOS 15, IO peripherals are often in 0xFFFFFFF0F0000000 - 0xFFFFFFF0FFFFFFFF range
+
+    // PMGR should contain recognizable patterns - clock gate registers
+    // have specific bit patterns (enabled/disabled states)
+
+    // Let's try to find gPhysBase and gVirtBase from the kernel
+    // These are typically near the start of __DATA
+
+    // Read kernproc task to find the kernel map
+    // proc->task is at offset 0x10 on this kernel
+    printf("\n=== KERNEL TASK ===\n");
+    uint64_t kernproc_val = kr64(kernproc_ptr);
+    // Try different proc struct offsets for ->task
+    for (int off = 0x08; off <= 0x20; off += 8) {
+        uint64_t maybe_task = kr64(kernproc_val + off);
+        printf("kernproc+0x%02X = 0x%llX\n", off, (unsigned long long)maybe_task);
     }
     fflush(stdout);
 
-    // Also try loading dopamine plugin directly and calling krw_initializer
-    printf("\n=== DOPAMINE PLUGIN ===\n");
-    void *dp = dlopen("/var/jb/usr/lib/libkrw/libkrw-dopamine.dylib", RTLD_NOW);
-    printf("dopamine plugin=%p\n", dp);
-    if (dp) {
-        // krw_initializer returns a struct with function pointers
-        void* (*init)(void) = dlsym(dp, "krw_initializer");
-        void* (*kcall_fn)(void) = dlsym(dp, "kcall");
-        printf("krw_initializer=%p kcall=%p\n", init, kcall_fn);
+    // Use dimentio's known our_task value as reference
+    uint64_t our_task = 0xFFFFFFF47BBF92D8ULL; // from dimentio output (may be stale)
 
-        if (init) {
-            TRY("krw_initializer") {
-                void *result = init();
-                printf("krw_initializer() = %p\n", result);
-                if (result) {
-                    // The initializer returns a struct with function pointers
-                    // Typically: { kbase, kread, kwrite, ... }
-                    uint64_t *ptrs = (uint64_t*)result;
-                    for (int i = 0; i < 8; i++) {
-                        printf("  init_result[%d] = 0x%llX\n", i, (unsigned long long)ptrs[i]);
-                    }
-                }
-            } ENDTRY;
-        }
+    // Let's try to find gVirtBase by scanning kernel data
+    // On A9 iOS 15, the data segment is after text
+    // kbase + text_size + data_offset
+    // We know sec_text_addr from dimentio: 0xFFFFFFF00714C000
+
+    // Actually, let's search for the ARM io map base
+    // by looking at the kernel boot args or the device tree in memory
+
+    // Simpler approach: scan possible IO VA ranges and look for non-zero values
+    printf("\n=== VA SCAN FOR IO ===\n");
+    uint64_t io_bases[] = {
+        0xFFFFFFF010000000ULL,  // possible IO map region
+        0xFFFFFFF020000000ULL,
+        0xFFFFFFF030000000ULL,
+        0xFFFFFFF040000000ULL,
+        0xFFFFFFF0E0000000ULL,
+        0xFFFFFFF0F0000000ULL,
+        0xFFFFFFF0F8000000ULL,
+        0xFFFFFFF100000000ULL,
+        0xFFFFFFF200000000ULL,
+        0xFFFFFFF300000000ULL,
+    };
+    for (int b = 0; b < 10; b++) {
+        TRY("io_scan") {
+            uint64_t v = kr64(io_bases[b]);
+            printf("VA 0x%llX = 0x%llX\n", (unsigned long long)io_bases[b], (unsigned long long)v);
+        } ENDTRY;
     }
     fflush(stdout);
 
-    // Last resort: try calling libjailbreak_physrw_init with crafted args
-    printf("\n=== PHYSRW_INIT ===\n");
-    if (jb) {
-        // Looking at the decompiled code, libjailbreak_physrw_init likely takes
-        // function pointers for physread and physwrite
-        // Let's try calling jbclient_root_get_physrw after a fresh dlopen
+    // Try reading PMGR via the slid IO base
+    // On A9 with KTRR, IO is mapped at high VA like 0xFFFFFFF0F0000000 + offset
+    // PMGR phys 0x20E000000, arm-io phys 0x200000000
+    // If arm-io VA = X, then PMGR VA = X + 0x0E000000
 
-        // Close and reopen libjailbreak
-        dlclose(jb);
-        jb = dlopen("/var/jb/basebin/libjailbreak.dylib", RTLD_NOW);
+    // Some kernels put IO at gVirtBase = kbase + big_offset
+    // Let's try with known patterns:
+    // On A9 iOS 15 KASLR, IO space could be anywhere
+    // But the page tables will tell us - let's read TTBR1_EL1
+    // We can't read system registers from userspace, but we can find
+    // the kernel page tables from the kernel task structure
 
-        int (*get_physrw)(void) = dlsym(jb, "jbclient_root_get_physrw");
-        uint64_t (*pr64)(uint64_t) = dlsym(jb, "physread64");
+    printf("\n=== KERNEL PMAP ===\n");
+    // On XNU, the kernel pmap is accessible via kernel_pmap global
+    // kernel_pmap is typically near the beginning of __DATA
+    // Let's try to find it by pattern matching
 
-        // Checkin again
-        int (*ci2)(void) = dlsym(jb, "jbclient_process_checkin");
-        TRY("ci2") { printf("checkin2=%d\n", ci2()); } ENDTRY;
+    // Actually, let's use a more direct approach
+    // We know the kernel base, let's find __DATA segment and scan for
+    // pointers that look like page table entries
 
-        // physrw
-        TRY("physrw2") {
-            int rc = get_physrw();
-            printf("physrw2=%d\n", rc);
-        } ENDTRY;
+    // Mach-O header parsing to find __DATA segment
+    uint32_t ncmds = kr32(kbase + 16);
+    uint32_t sizeofcmds = kr32(kbase + 20);
+    printf("ncmds=%u sizeofcmds=%u\n", ncmds, sizeofcmds);
 
-        // Check gPrimitives again
-        void *gp = dlsym(jb, "gPrimitives");
-        if (gp) {
-            uint64_t *q = (uint64_t*)gp;
-            printf("gPrimitives:");
-            for (int i = 0; i < 8; i++) printf(" %llX", (unsigned long long)q[i]);
-            printf("\n");
+    uint64_t data_vmaddr = 0, data_vmsize = 0;
+    uint64_t cmd_off = kbase + 32; // skip mach_header_64
+    for (uint32_t i = 0; i < ncmds && i < 50; i++) {
+        uint32_t cmd = kr32(cmd_off);
+        uint32_t cmdsize = kr32(cmd_off + 4);
+        if (cmd == 0x19) { // LC_SEGMENT_64
+            char segname[17] = {0};
+            kreadbuf(cmd_off + 8, segname, 16);
+            uint64_t vmaddr = kr64(cmd_off + 24);
+            uint64_t vmsize = kr64(cmd_off + 32);
+            printf("seg %-16s VA=0x%llX size=0x%llX\n", segname,
+                   (unsigned long long)vmaddr, (unsigned long long)vmsize);
+            if (strcmp(segname, "__DATA") == 0) {
+                data_vmaddr = vmaddr;
+                data_vmsize = vmsize;
+            }
         }
-
-        // Try reading
-        TRY("pr64") {
-            uint64_t v = pr64(0x20E000000ULL);
-            printf("PMGR=0x%llX\n", (unsigned long long)v);
-        } ENDTRY;
+        cmd_off += cmdsize;
     }
     fflush(stdout);
 
@@ -158,11 +222,11 @@ int main(void) {
     return 0;
 }
 CEOF
-clang -o /tmp/krw2 /tmp/krw2.c -arch arm64 2>&1
+clang -o /tmp/kread_recon /tmp/kread_recon.c -arch arm64 2>&1
 echo "compile=$?"
-ldid -S/tmp/ent.plist /tmp/krw2 2>&1
+ldid -S/tmp/ent.plist /tmp/kread_recon 2>&1
 echo "run:"
-timeout 15 /tmp/krw2 2>&1
+timeout 20 /tmp/kread_recon 2>&1
 echo "exit=$?"
 
-sec "DONE36"
+sec "DONE37"
