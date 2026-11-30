@@ -1,0 +1,46 @@
+name: App Store local diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [temp/iphone-ssh-check-20261128]
+    paths: [.github/workflows/appstore-local-diagnostic.yml]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    environment: TAILSCALE_AUTHKEY-
+    timeout-minutes: 5
+    steps:
+      - uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+      - name: Check connection and read-only local app status
+        env:
+          HOST: 100.96.37.124
+          SSHPASS: ${{ secrets.IPAD_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends sshpass openssh-client >/dev/null
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          ssh-keyscan -T 10 -H "$HOST" > "$HOME/.ssh/known_hosts" 2>/dev/null
+          test -s "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=20 mobile@"$HOST" 'sh -s' <<'LOCAL_CHECK'
+          export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:$PATH
+          if [ -d /Applications/AppStore.app ]; then echo "App Store bundle present"; else echo "App Store bundle not found at standard path"; fi
+          if [ -d /var/jb ]; then echo "Rootless bootstrap present"; fi
+          if command -v dpkg-query >/dev/null; then
+            for p in ellekit com.0xkuj.iparanger com.opa334.choicy; do
+              dpkg-query -W -f='Package: ${Package} Version: ${Version} Status: ${Status}\n' "$p" 2>/dev/null || echo "$p: not confirmed"
+            done
+          fi
+          n=0
+          for f in /var/mobile/Library/Logs/CrashReporter/AppStore*; do
+            [ ! -f "$f" ] || n=$((n+1))
+          done
+          echo "App Store crash report count: $n"
+          LOCAL_CHECK
