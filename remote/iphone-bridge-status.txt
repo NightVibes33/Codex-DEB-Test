@@ -1,7 +1,7 @@
 iPhone Tailscale SSH Bridge
-run_id=46327701290
-run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46327701290
-commit=08c12c01c7e742c8146eaab657a74b2763abb557
+run_id=46327865676
+run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46327865676
+commit=cd77f1d6427cff87f32032557e96d73e9e634f1c
 environment=TAILSCALE_AUTHKEY-
 target=100.96.37.124:22
 validate=success
@@ -17,12 +17,7 @@ Staging native helpers and running iPhone command as root...
 === APPLY INTERNAL ===
 Writing new value for EqrsVvjcYDdxHBiQmGhAWw to /tmp/mg.work
 Writing new value for LBJfwOEzExRxzlAnSuI7eg to /tmp/mg.work
-2026-11-29 18:15:32.939 plutil[12118:333769] -[__NSDictionaryM UTF8String]: unrecognized selector sent to instance 0x100609880
-2026-11-29 18:15:32.940 plutil[12118:333769] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[__NSDictionaryM UTF8String]: unrecognized selector sent to instance 0x100609880'
-*** First throw call stack:
-(0x18058bc60 0x197dbbee4 0x18065c6e8 0x18052554c 0x18052475c 0x10042cf28 0x1007b04d0)
-libc++abi: terminating with uncaught exception of type NSException
-Abort trap: 6
-internalInstall=1 internalStorage=1 topkeys=1
+sizes 7482 -> 11374 bplist=0
+internalInstall=1 internalStorage=1 topkeys=7
 MG_VERIFY_FAIL_NOT_APPLIED
 ssh_exit_code=1
