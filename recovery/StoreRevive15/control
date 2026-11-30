@@ -1,0 +1,9 @@
+Package: com.nightvibes.storerevive15
+Name: StoreRevive15
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: App Store local troubleshooting and free-app discovery for iOS 15.
+Maintainer: NightVibes33
+Author: NightVibes33
+Section: Tweaks
+Depends: firmware (>= 15.0), firmware (<< 16.0), ellekit
