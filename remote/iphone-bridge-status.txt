@@ -1,56 +1,28 @@
 iPhone Tailscale SSH Bridge
-run_id=46327571689
-run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46327571689
-commit=5bf184700d0537d2af71ff9f87c684a5d992a48d
+run_id=46327701290
+run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46327701290
+commit=08c12c01c7e742c8146eaab657a74b2763abb557
 environment=TAILSCALE_AUTHKEY-
 target=100.96.37.124:22
 validate=success
 tailscale=success
 install_ssh=success
-ssh=success
+ssh=failure
 
 --- sanitized SSH output ---
 Waking and checking iPhone SSH port over Tailscale...
 SSH port attempt 1/18
 iphone_ssh_port_ready=success
 Staging native helpers and running iPhone command as root...
-=== INTERNAL RECON ===
-ProductName:    iPhone OS
-ProductVersion: 15.8.8
-BuildVersion:   19H422
-Darwin iPhone 21.6.0 Darwin Kernel Version 21.6.0: Fri Mar  6 21:01:24 PST 2026; root:xnu-8020.241.44~1/RELEASE_ARM64_S8000 iPhone8,1 arm Darwin
--rw-r--r-- 1 mobile wheel 7482 Jun  6  2024 /var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist
-MG_BACKUP_OK
-GP_BACKUP_OK
-total 12
-drwxr-xr-x  4 root   mobile  128 Nov 29 18:13 .
-drwx--x--x 25 mobile mobile  800 Nov 29 18:13 ..
--rw-------  1 mobile mobile  664 Nov 28 22:57 .GlobalPreferences.plist
--rw-r--r--  1 mobile wheel  7482 Jun  6  2024 com.apple.MobileGestalt.plist.orig
-plutil=/var/jb/usr/bin/plutil
-defaults=/var/jb/usr/bin/defaults
-plistutil=
-ldid=/var/jb/usr/bin/ldid
-python3=
-Usage: plutil options file...
--help                   Print this message
--full                   Print an exhaustive list of options
--verbose                Show verbose output
--show                   Show property list data
--keys                   List top level dictionary keys
--create                 Create a new empty property list
-
--key keyname            Recover value for key. Multiple uses builds keypath
--value value            Set value for keypath
--remove                 Remove value at keypath
--type typeid            Type to use while setting key. Valid types are int,
-                        float, bool, json, and string (default). Use json to
-                        define arrays and dictionaries
--convert format         Convert each property list file to selected format.
-                        Formats are xml1 and binary1 and json. Note that json
-                        files are saved to filename.json
-0000000   b   p   l   i   s   t   0   0
-0000010
-0
-=== END ===
-ssh_exit_code=0
+=== APPLY INTERNAL ===
+Writing new value for EqrsVvjcYDdxHBiQmGhAWw to /tmp/mg.work
+Writing new value for LBJfwOEzExRxzlAnSuI7eg to /tmp/mg.work
+2026-11-29 18:15:32.939 plutil[12118:333769] -[__NSDictionaryM UTF8String]: unrecognized selector sent to instance 0x100609880
+2026-11-29 18:15:32.940 plutil[12118:333769] *** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[__NSDictionaryM UTF8String]: unrecognized selector sent to instance 0x100609880'
+*** First throw call stack:
+(0x18058bc60 0x197dbbee4 0x18065c6e8 0x18052554c 0x18052475c 0x10042cf28 0x1007b04d0)
+libc++abi: terminating with uncaught exception of type NSException
+Abort trap: 6
+internalInstall=1 internalStorage=1 topkeys=1
+MG_VERIFY_FAIL_NOT_APPLIED
+ssh_exit_code=1
