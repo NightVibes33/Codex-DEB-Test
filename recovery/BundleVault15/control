@@ -1,0 +1,9 @@
+Package: com.nightvibes.bundlevault15
+Name: BundleVault15
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Local app inventory and authorized unencrypted bundle export.
+Maintainer: NightVibes33
+Author: NightVibes33
+Section: Applications
+Depends: firmware (>= 15.0), zip
