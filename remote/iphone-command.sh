@@ -1,16 +1,14 @@
-echo "=== APPSTORE DIAG ==="
-echo "--- tweaks injecting into installd/appstored/itunesstored ---"
-for f in /var/jb/Library/MobileSubstrate/DynamicLibraries/*.plist; do
-  if grep -qiE "installd|appstored|itunesstored|storekit|com.apple.AppStore|com.apple.Preferences.*store" "$f" 2>/dev/null; then echo "$f"; plutil -key Filter "$f" 2>/dev/null | tr '\n' ' '; echo; fi
+echo "=== APPSTORE RESET ==="
+M=/var/mobile
+mkdir -p $M/appstore-backup
+for d in Library/Caches/com.apple.appstored Library/Caches/com.apple.AppStore Library/Caches/com.apple.itunesstored Library/Caches/com.apple.storeservices Library/Caches/com.apple.StoreServices Library/Caches/com.apple.iTunesStore; do
+  [ -e "$M/$d" ] && { echo "clear $d"; rm -rf "$M/$d"; }
 done
-echo "--- appsync packages ---"; dpkg -l | grep -iE "appsync|appstore|storekit|jbkit|choicy" 
-echo "--- recent crashes ---"
-ls -t /var/mobile/Library/Logs/CrashReporter/ 2>/dev/null | grep -iE "appstore|installd|itunesstored|storekit|AppStore" | head -10
-echo "--- daemons ---"; ps -ax | grep -iE "appstored|installd|itunesstored|storedownloadd" | grep -v grep
-echo "--- account debt flags ---"
-for p in com.apple.appstored com.apple.itunesstored com.apple.storeservices; do
-  f=/var/mobile/Library/Preferences/$p.plist; [ -f $f ] && { echo "[$p]"; plutil -show "$f" 2>/dev/null | grep -iE "debt|payment|balance|billing|fail|error" | head -8; }
-done
-echo "--- live download attempt log (20s) ---"
-( oslog 2>/dev/null || true ) >/dev/null
-echo "=== END ==="
+find $M/Containers/Data/Application -maxdepth 3 -name "com.apple.AppStore*" -path "*Caches*" -exec rm -rf {} + 2>/dev/null
+for d in $M/Library/Caches/com.apple.appstored* $M/Library/com.apple.appstored; do ls -d $d 2>/dev/null; done
+echo "--- stuck download queue ---"
+ls -la $M/Library/Caches/com.apple.appstored 2>/dev/null; ls $M/Media/Downloads 2>/dev/null | head; rm -rf $M/Media/Downloads/* 2>/dev/null
+echo "--- restart store daemons ---"
+for p in AppStore appstored itunesstored storekitd installd storedownloadd askpermissiond cfprefsd; do killall -9 $p 2>/dev/null && echo "restarted $p"; done
+sleep 3; ps -ax | grep -E "appstored|itunesstored|installd" | grep -v grep | awk '{print $NF}'
+echo "=== DONE ==="
