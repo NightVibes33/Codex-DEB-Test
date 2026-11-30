@@ -1,7 +1,7 @@
 iPhone Tailscale SSH Bridge
-run_id=46326369827
-run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46326369827
-commit=f4074b25a5cc652767950edcf4bec6baa53dd3d8
+run_id=46327571689
+run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46327571689
+commit=5bf184700d0537d2af71ff9f87c684a5d992a48d
 environment=TAILSCALE_AUTHKEY-
 target=100.96.37.124:22
 validate=success
@@ -14,61 +14,43 @@ Waking and checking iPhone SSH port over Tailscale...
 SSH port attempt 1/18
 iphone_ssh_port_ready=success
 Staging native helpers and running iPhone command as root...
-=== IOSMCP RECON ===
-ii  com.witchan.ios-mcp                                        1.2.7                       iphoneos-arm64 MCP server for AI-driven iOS device control.
-drwxr-xr-x  9 root      wheel      288 Nov 29 02:49 iosmcpprefs.bundle
-bundle=/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon.png
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/wechat_qr.jpg
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/iosmcpprefs
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@2x.png
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Root.plist
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Info.plist
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@3x.png
---- dpkg files ---
-/.
-/var
-/var/jb
-/var/jb/Library
-/var/jb/Library/MobileSubstrate
-/var/jb/Library/MobileSubstrate/DynamicLibraries
-/var/jb/Library/MobileSubstrate/DynamicLibraries/ios-mcp.dylib
-/var/jb/Library/MobileSubstrate/DynamicLibraries/ios-mcp.plist
-/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-frontboard.dylib
-/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-frontboard.plist
-/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-installd.dylib
-/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-installd.plist
-/var/jb/Library/PreferenceBundles
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Info.plist
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Root.plist
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon.png
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@2x.png
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@3x.png
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/iosmcpprefs
-/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/wechat_qr.jpg
-/var/jb/Library/PreferenceLoader
-/var/jb/Library/PreferenceLoader/Preferences
-/var/jb/Library/PreferenceLoader/Preferences/ios-mcp.plist
-/var/jb/usr
-/var/jb/usr/bin
-/var/jb/usr/bin/mcp-appinst
-/var/jb/usr/bin/mcp-ldid
-/var/jb/usr/bin/mcp-logreader
-/var/jb/usr/bin/mcp-root
-/var/jb/usr/bin/mcp-roothelper
-/var/jb/usr/libexec
-/var/jb/usr/libexec/ios-mcp
-/var/jb/usr/libexec/ios-mcp/mcp-ocr-worker
-/var/jb/usr/share
-/var/jb/usr/share/doc
-/var/jb/usr/share/doc/ios-mcp
-/var/jb/usr/share/doc/ios-mcp/AGPL-3.0-ldid.txt
-/var/jb/usr/share/doc/ios-mcp/GPL-3.0-AppSync.txt
-/var/jb/usr/share/doc/ios-mcp/LICENSE
-/var/jb/usr/share/doc/ios-mcp/NOTICE
-/var/jb/usr/share/doc/ios-mcp/THIRD_PARTY_NOTICES.md
-/var/jb/usr/share/ios-mcp
-=== END RECON ===
+=== INTERNAL RECON ===
+ProductName:    iPhone OS
+ProductVersion: 15.8.8
+BuildVersion:   19H422
+Darwin iPhone 21.6.0 Darwin Kernel Version 21.6.0: Fri Mar  6 21:01:24 PST 2026; root:xnu-8020.241.44~1/RELEASE_ARM64_S8000 iPhone8,1 arm Darwin
+-rw-r--r-- 1 mobile wheel 7482 Jun  6  2024 /var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist
+MG_BACKUP_OK
+GP_BACKUP_OK
+total 12
+drwxr-xr-x  4 root   mobile  128 Nov 29 18:13 .
+drwx--x--x 25 mobile mobile  800 Nov 29 18:13 ..
+-rw-------  1 mobile mobile  664 Nov 28 22:57 .GlobalPreferences.plist
+-rw-r--r--  1 mobile wheel  7482 Jun  6  2024 com.apple.MobileGestalt.plist.orig
+plutil=/var/jb/usr/bin/plutil
+defaults=/var/jb/usr/bin/defaults
+plistutil=
+ldid=/var/jb/usr/bin/ldid
+python3=
+Usage: plutil options file...
+-help                   Print this message
+-full                   Print an exhaustive list of options
+-verbose                Show verbose output
+-show                   Show property list data
+-keys                   List top level dictionary keys
+-create                 Create a new empty property list
+
+-key keyname            Recover value for key. Multiple uses builds keypath
+-value value            Set value for keypath
+-remove                 Remove value at keypath
+-type typeid            Type to use while setting key. Valid types are int,
+                        float, bool, json, and string (default). Use json to
+                        define arrays and dictionaries
+-convert format         Convert each property list file to selected format.
+                        Formats are xml1 and binary1 and json. Note that json
+                        files are saved to filename.json
+0000000   b   p   l   i   s   t   0   0
+0000010
+0
+=== END ===
 ssh_exit_code=0
