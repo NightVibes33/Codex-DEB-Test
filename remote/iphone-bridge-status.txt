@@ -1,13 +1,13 @@
 iPhone Tailscale SSH Bridge
-run_id=46327865676
-run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46327865676
-commit=cd77f1d6427cff87f32032557e96d73e9e634f1c
+run_id=46328018589
+run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46328018589
+commit=1b67f2b69767b9fe30b5fb55c073bc67830c6c17
 environment=TAILSCALE_AUTHKEY-
 target=100.96.37.124:22
 validate=success
 tailscale=success
 install_ssh=success
-ssh=failure
+ssh=success
 
 --- sanitized SSH output ---
 Waking and checking iPhone SSH port over Tailscale...
@@ -17,7 +17,10 @@ Staging native helpers and running iPhone command as root...
 === APPLY INTERNAL ===
 Writing new value for EqrsVvjcYDdxHBiQmGhAWw to /tmp/mg.work
 Writing new value for LBJfwOEzExRxzlAnSuI7eg to /tmp/mg.work
-sizes 7482 -> 11374 bplist=0
+sizes 7482 -> 7544 bplist=1
 internalInstall=1 internalStorage=1 topkeys=7
-MG_VERIFY_FAIL_NOT_APPLIED
-ssh_exit_code=1
+MG_APPLIED
+1
+respringing (userspace)...
+=== DONE ===
+ssh_exit_code=0
