@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>id</key>
+			<string>serviceControlGroup</string>
+			<key>label</key>
+			<string>Service Controls</string>
+			<key>footerText</key>
+			<string>Status: Checking...</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>toggleServer:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>enabled</key>
+			<false/>
+			<key>id</key>
+			<string>toggleServerButton</string>
+			<key>label</key>
+			<string>Checking...</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>id</key>
+			<string>httpPortGroup</string>
+			<key>label</key>
+			<string>HTTP Port</string>
+			<key>footerText</key>
+			<string>Default: 8090. Valid range: 1024–65535. Changing the port while the service is running switches it automatically.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<integer>8090</integer>
+			<key>defaults</key>
+			<string>com.witchan.ios-mcp.preferences</string>
+			<key>id</key>
+			<string>httpPortField</string>
+			<key>keyboardType</key>
+			<string>numberPad</string>
+			<key>key</key>
+			<string>port</string>
+			<key>label</key>
+			<string>Port</string>
+			<key>placeholder</key>
+			<string>8090</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>id</key>
+			<string>debugLogGroup</string>
+			<key>label</key>
+			<string>Debug Logging</string>
+			<key>footerText</key>
+			<string>Log service startup, HTTP requests, MCP tool calls, timing, and errors to help troubleshoot issues.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.witchan.ios-mcp.preferences</string>
+			<key>key</key>
+			<string>debugLoggingEnabled</string>
+			<key>label</key>
+			<string>Enable Debug Logging</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>shareDebugLogs:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Share Debug Logs</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>clearDebugLogs:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Clear Debug Logs</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>id</key>
+			<string>codexPromptGroup</string>
+			<key>label</key>
+			<string>MCP Prompt Snippet</string>
+			<key>footerText</key>
+			<string>Getting the local network address...</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>copyPrompt:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Copy / Share MCP Prompt</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>WeChat Official Account</string>
+			<key>footerText</key>
+			<string>View the author's information, contact details, and WeChat QR code, or scan the code to follow.</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>openAuthorPage:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>About the Author</string>
+		</dict>
+		<dict>
+			<key>caption</key>
+			<string>Scan with WeChat to follow the official account</string>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>cellClass</key>
+			<string>IOSMCPQRCodeCell</string>
+			<key>enabled</key>
+			<false/>
+			<key>height</key>
+			<integer>390</integer>
+			<key>qrImageName</key>
+			<string>wechat_qr.jpg</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>iOS MCP</string>
+</dict>
+</plist>
