@@ -1,68 +1,74 @@
 iPhone Tailscale SSH Bridge
-run_id=36022053438
-run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/36022053438
-commit=e089c00eee515973c48e2b38694194782ad22300
+run_id=46326369827
+run_url=https://github.com/NightVibes33/Codex-DEB-Test/actions/runs/46326369827
+commit=f4074b25a5cc652767950edcf4bec6baa53dd3d8
 environment=TAILSCALE_AUTHKEY-
 target=100.96.37.124:22
 validate=success
 tailscale=success
 install_ssh=success
-ssh=failure
+ssh=success
 
 --- sanitized SSH output ---
 Waking and checking iPhone SSH port over Tailscale...
 SSH port attempt 1/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 2/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 3/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 4/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 5/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 6/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 7/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 8/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 9/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 10/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 11/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 12/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 13/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 14/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 15/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 16/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 17/18
-ping "100.96.37.124" timed out
-no reply
-SSH port attempt 18/18
-ping "100.96.37.124" timed out
-no reply
-Could not reach iPhone TCP port 22
+iphone_ssh_port_ready=success
+Staging native helpers and running iPhone command as root...
+=== IOSMCP RECON ===
+ii  com.witchan.ios-mcp                                        1.2.7                       iphoneos-arm64 MCP server for AI-driven iOS device control.
+drwxr-xr-x  9 root      wheel      288 Nov 29 02:49 iosmcpprefs.bundle
+bundle=/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon.png
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/wechat_qr.jpg
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/iosmcpprefs
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@2x.png
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Root.plist
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Info.plist
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@3x.png
+--- dpkg files ---
+/.
+/var
+/var/jb
+/var/jb/Library
+/var/jb/Library/MobileSubstrate
+/var/jb/Library/MobileSubstrate/DynamicLibraries
+/var/jb/Library/MobileSubstrate/DynamicLibraries/ios-mcp.dylib
+/var/jb/Library/MobileSubstrate/DynamicLibraries/ios-mcp.plist
+/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-frontboard.dylib
+/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-frontboard.plist
+/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-installd.dylib
+/var/jb/Library/MobileSubstrate/DynamicLibraries/mcp-appsync-installd.plist
+/var/jb/Library/PreferenceBundles
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Info.plist
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/Root.plist
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon.png
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@2x.png
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/icon@3x.png
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/iosmcpprefs
+/var/jb/Library/PreferenceBundles/iosmcpprefs.bundle/wechat_qr.jpg
+/var/jb/Library/PreferenceLoader
+/var/jb/Library/PreferenceLoader/Preferences
+/var/jb/Library/PreferenceLoader/Preferences/ios-mcp.plist
+/var/jb/usr
+/var/jb/usr/bin
+/var/jb/usr/bin/mcp-appinst
+/var/jb/usr/bin/mcp-ldid
+/var/jb/usr/bin/mcp-logreader
+/var/jb/usr/bin/mcp-root
+/var/jb/usr/bin/mcp-roothelper
+/var/jb/usr/libexec
+/var/jb/usr/libexec/ios-mcp
+/var/jb/usr/libexec/ios-mcp/mcp-ocr-worker
+/var/jb/usr/share
+/var/jb/usr/share/doc
+/var/jb/usr/share/doc/ios-mcp
+/var/jb/usr/share/doc/ios-mcp/AGPL-3.0-ldid.txt
+/var/jb/usr/share/doc/ios-mcp/GPL-3.0-AppSync.txt
+/var/jb/usr/share/doc/ios-mcp/LICENSE
+/var/jb/usr/share/doc/ios-mcp/NOTICE
+/var/jb/usr/share/doc/ios-mcp/THIRD_PARTY_NOTICES.md
+/var/jb/usr/share/ios-mcp
+=== END RECON ===
+ssh_exit_code=0
