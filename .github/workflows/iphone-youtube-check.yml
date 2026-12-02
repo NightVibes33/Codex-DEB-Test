@@ -1,0 +1,40 @@
+name: iPhone 6s YouTube compatibility check
+on:
+  workflow_dispatch:
+  push:
+    branches: [temp/iphone-ssh-check-20261128]
+    paths: [.github/workflows/iphone-youtube-check.yml]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: TAILSCALE_AUTHKEY-
+    timeout-minutes: 5
+    steps:
+      - uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+      - name: Inspect YouTube compatibility (read-only)
+        env:
+          HOST: 100.96.37.124
+          SSHPASS: ${{ secrets.IPAD_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass openssh-client >/dev/null
+          mkdir -m 700 -p "$HOME/.ssh"
+          ssh-keyscan -T 15 -H "$HOST" > "$HOME/.ssh/known_hosts" 2>/dev/null
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=15 mobile@"$HOST" /bin/sh -s <<'REMOTE'
+          export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
+          test "$(sysctl -n hw.machine)" = iPhone8,1 || { echo "Unexpected device; stopping"; exit 1; }
+          echo "Verified iPhone 6s"
+          for app in /var/containers/Bundle/Application/*/YouTube.app; do
+            [ -f "$app/Info.plist" ] || continue
+            echo "YouTube installed"
+            plutil -p "$app/Info.plist" 2>/dev/null | grep -E '"(CFBundleShortVersionString|CFBundleVersion|MinimumOSVersion)"' || true
+          done
+          echo "Installed YouTube-related tweaks:"
+          dpkg-query -W -f='${Package} ${Version}\n' 2>/dev/null | grep -Ei 'youtube|ytlegacy|ytlite|ellekit' || true
+          REMOTE
