@@ -26,15 +26,21 @@ jobs:
           sudo apt-get install -y -qq sshpass openssh-client >/dev/null
           mkdir -m 700 -p "$HOME/.ssh"
           ssh-keyscan -T 15 -H "$HOST" > "$HOME/.ssh/known_hosts" 2>/dev/null
-          sshpass -e ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=15 mobile@"$HOST" /bin/sh -s <<'REMOTE'
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=15 mobile@"$HOST" 'exec /var/jb/bin/sh -s' <<'REMOTE'
           export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
           test "$(sysctl -n hw.machine)" = iPhone8,1 || { echo "Unexpected device; stopping"; exit 1; }
           echo "Verified iPhone 6s"
-          for app in /var/containers/Bundle/Application/*/YouTube.app; do
+          for app in /var/containers/Bundle/Application/*/YouTube.app /var/containers/Bundle/Application/*/*[Rr][Yy][Pp][Oo]*.app /var/jb/Applications/*[Rr][Yy][Pp][Oo]*.app /Applications/*[Rr][Yy][Pp][Oo]*.app; do
             [ -f "$app/Info.plist" ] || continue
-            echo "YouTube installed"
+            echo "Matched app: $(basename "$app")"
             plutil -p "$app/Info.plist" 2>/dev/null | grep -E '"(CFBundleShortVersionString|CFBundleVersion|MinimumOSVersion)"' || true
           done
           echo "Installed YouTube-related tweaks:"
-          dpkg-query -W -f='${Package} ${Version}\n' 2>/dev/null | grep -Ei 'youtube|ytlegacy|ytlite|ellekit' || true
+          dpkg-query -W -f='${Package} ${Version}\n' 2>/dev/null | grep -Ei 'youtube|ytlegacy|ytlite|ellekit|rypo' || true
+          echo "Recent matching crash summaries:"
+          for report in /var/mobile/Library/Logs/CrashReporter/*[Yy]ou[Tt]ube*.ips /var/mobile/Library/Logs/CrashReporter/*[Rr][Yy][Pp][Oo]*.ips; do
+            [ -r "$report" ] || continue
+            echo "Crash: $(basename "$report")"
+            grep -Ei '^(Exception Type|Exception Codes|Termination Reason|Dyld Error Message):|"(exception|termination)"[[:space:]]*:' "$report" | cut -c 1-240 | head -n 6 || true
+          done
           REMOTE
