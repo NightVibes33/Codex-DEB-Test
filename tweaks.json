@@ -1,0 +1,15 @@
+{
+  "repoName": "ZYN Cyanide Tweaks",
+  "author": "NightVibes33",
+  "tweaks": [
+    {
+      "id": "com.nightvibes33.remove-dynamic-island",
+      "name": "Remove Dynamic Island",
+      "description": "Temporarily hides the live SpringBoard Dynamic Island. No preference is saved; respringing restores the normal Island.",
+      "version": "1.0.0",
+      "symbol": "rectangle.slash",
+      "author": "NightVibes33",
+      "scriptURL": "https://raw.githubusercontent.com/NightVibes33/Codex-DEB-Test/temp/cyanide-remove-dynamic-island/remove-dynamic-island.js"
+    }
+  ]
+}
