@@ -1,15 +1,36 @@
 // RemoveDynamicIsland.session.js
-// Session-only: run manually inside SpringBoard.
-// No NSUserDefaults are read or written.
+// Lara f2 RepoTweaks / SpringBoard runtime tweak.
+// Session-only: no plist, preference, or NSUserDefaults is read or written.
+// Stop the tweak or respring to return to the normal Dynamic Island.
 
 (() => {
-  var uiClass = r_class("UIApplication");
-  var app = uiClass
-    ? r_msg2_main(uiClass, "sharedApplication")
-    : 0;
+  // Lara returns native pointers and integer results as hexadecimal strings.
+  // Convert them before testing truthiness or comparing counts.
+  function nativeNumber(value) {
+    if (typeof value === "number") return value;
+    if (typeof value !== "string") return 0;
 
-  if (!app) {
-    log("[RemoveDI] UIApplication unavailable");
+    var text = value.toLowerCase();
+    if (text.indexOf("0x") === 0) {
+      return parseInt(text.substring(2), 16) || 0;
+    }
+
+    return parseInt(text, 10) || 0;
+  }
+
+  function hasPointer(value) {
+    return nativeNumber(value) !== 0;
+  }
+
+  var uiClass = r_class("UIApplication");
+  if (!hasPointer(uiClass)) {
+    log("[RemoveDI] UIApplication class unavailable");
+    return;
+  }
+
+  var app = r_msg2_main(uiClass, "sharedApplication");
+  if (!hasPointer(app)) {
+    log("[RemoveDI] UIApplication instance unavailable");
     return;
   }
 
@@ -26,39 +47,44 @@
 
   for (var i = 0; i < classNames.length; i++) {
     var cls = r_class(classNames[i]);
-    if (cls) targetClasses.push(cls);
+    if (hasPointer(cls)) targetClasses.push(cls);
   }
 
   if (targetClasses.length === 0) {
-    log("[RemoveDI] No Dynamic Island classes found");
+    log("[RemoveDI] No Dynamic Island view classes found");
     return;
   }
 
   var logged = false;
 
   function isTarget(view) {
+    if (!hasPointer(view)) return false;
+
     for (var i = 0; i < targetClasses.length; i++) {
-      if (r_msg2_main(view, "isKindOfClass:", targetClasses[i])) {
-        return true;
-      }
+      var matches = r_msg2_main(view, "isKindOfClass:", targetClasses[i]);
+      if (nativeNumber(matches) !== 0) return true;
     }
+
     return false;
   }
 
   function hide(view) {
-    if (!view || !isTarget(view)) return false;
+    if (!hasPointer(view) || !isTarget(view)) return false;
 
-    r_msg2_main(view, "setHidden:", true);
+    // Lara's bridge converts booleans to zero; pass 1 explicitly for YES.
+    if (r_responds(view, "setHidden:")) {
+      r_msg2_main(view, "setHidden:", 1);
+    }
 
     if (r_responds(view, "setUserInteractionEnabled:")) {
-      r_msg2_main(view, "setUserInteractionEnabled:", false);
+      r_msg2_main(view, "setUserInteractionEnabled:", 0);
     }
 
     return true;
   }
 
   function scan(view, depth, state) {
-    if (!view || depth > 18 || state.budget <= 0) return;
+    if (!hasPointer(view) || depth > 18 || state.budget <= 0) return;
 
     state.budget--;
 
@@ -70,9 +96,9 @@
     if (!r_responds(view, "subviews")) return;
 
     var children = r_msg2_main(view, "subviews");
-    if (!children) return;
+    if (!hasPointer(children)) return;
 
-    var count = r_msg2_main(children, "count") || 0;
+    var count = nativeNumber(r_msg2_main(children, "count"));
     if (count > 256) count = 256;
 
     for (var i = 0; i < count && state.budget > 0; i++) {
@@ -83,9 +109,9 @@
 
   function apply() {
     var windows = r_msg2_main(app, "windows");
-    if (!windows) return;
+    if (!hasPointer(windows)) return;
 
-    var count = r_msg2_main(windows, "count") || 0;
+    var count = nativeNumber(r_msg2_main(windows, "count"));
     var found = false;
 
     for (var i = 0; i < count; i++) {
@@ -115,6 +141,6 @@
 
   apply();
 
-  // Reapply after SpringBoard creates or relays out Island views.
+  // Reapply when SpringBoard recreates or relays out the Island views.
   setInterval(apply, 100);
 })();
