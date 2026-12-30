@@ -1,2 +1,0 @@
-requested_at_utc=2026-07-26T18:20:00Z
-target_sha=e70690eb145a5ff464a323fbbd0a14099269d07e

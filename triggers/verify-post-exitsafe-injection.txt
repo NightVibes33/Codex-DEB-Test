@@ -1,3 +1,0 @@
-verify=gif2ani-runtime-state-v2
-requested_at=2026-07-25T15:28:00-05:00
-mode=read-only-capture

@@ -1,7 +1,0 @@
-Gif2Ani 3.1.1 Loader Diagnostic Dispatch
-run_id=30167135657
-outcome=success
-
-curl_exit=0
-http_code=204
-loader_diagnostic_dispatched=yes

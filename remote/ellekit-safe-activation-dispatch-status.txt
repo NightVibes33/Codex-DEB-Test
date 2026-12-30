@@ -1,7 +1,0 @@
-Safe ElleKit Activation Dispatch
-run_id=30168196651
-outcome=success
-
-curl_exit=0
-http_code=204
-ellekit_safe_activation_dispatched=yes

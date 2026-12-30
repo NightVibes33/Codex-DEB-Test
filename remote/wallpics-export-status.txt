@@ -1,7 +1,0 @@
-WallPics Extraction Status
-run_id=32688627776
-commit=0f53e95a9b6ff66fffbcb1b109ccf18019ef5d1d
-tailscale=success
-extract=failure
-copy=skipped
-upload=skipped

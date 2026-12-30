@@ -1,4 +1,0 @@
-action=enable-palera1n-tweak-injection
-requested_at=2026-07-25T14:45:00-05:00
-state=gif2ani-disabled-no-media
-method=official-palera1nd-command-10

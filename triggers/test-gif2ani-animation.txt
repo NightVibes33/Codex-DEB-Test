@@ -1,4 +1,0 @@
-test=gif2ani-darksword-pulse
-requested_at=2026-07-25T16:27:00-05:00
-state=enable-safe-generated-gif
-reason=rerun-after-apply-sequence-registration

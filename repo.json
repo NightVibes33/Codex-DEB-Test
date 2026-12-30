@@ -1,0 +1,15 @@
+{
+  "name": "NightVibes33 Tweaks",
+  "description": "Experimental appearance tweaks for jinsb",
+  "packages": [
+    {
+      "id": "com.nightvibes33.dynamicislandoff",
+      "name": "Dynamic Island Off",
+      "version": "1.0.0",
+      "author": "NightVibes33",
+      "section": "Appearance",
+      "description": "Experimental. Hides the software Island container while enabled. May hide activity information. The physical cutout stays visible.",
+      "script": "(() => {\n  let changed = [];\n  let enabled = true;\n  function apply() {\n    if (!enabled) return;\n    for (const view of views(\"SBSystemApertureContainerView\")) {\n      if (view.isHidden()) continue;\n      if (!changed.includes(view)) {\n        whenGone(view, \"setHidden:\", 0);\n        changed.push(view);\n      }\n      view.setHidden_(true);\n    }\n  }\n  onSwitch(on => {\n    enabled = on;\n    if (on) return apply();\n    for (const view of changed) view.setHidden_(false);\n    changed = [];\n  });\n  apply();\n  every(2, apply);\n})();\n"
+    }
+  ]
+}

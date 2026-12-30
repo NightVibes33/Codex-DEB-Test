@@ -1,0 +1,8 @@
+{
+  "id": "com.nightvibes33.dynamicislandoff",
+  "name": "Dynamic Island Off",
+  "version": "1.0.0",
+  "author": "NightVibes33",
+  "section": "Appearance",
+  "description": "Experimental. Hides the software Island container while enabled. May hide activity information. The physical cutout stays visible."
+}

@@ -1,4 +1,0 @@
-sync=launchd-flags-signed-python
-requested_by_run=30171957443
-requested_at=2026-07-25T19:37:09Z
-state=gif2ani-disabled-no-gif

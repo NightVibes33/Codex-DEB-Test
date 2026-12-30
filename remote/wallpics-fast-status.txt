@@ -1,8 +1,0 @@
-WallPics Fast Extraction Status
-run_id=32688852048
-commit=4ad0d3c92cb3f3044aadff9ae8d515854a9300a5
-tailscale=success
-extract=failure
-copy=skipped
-upload=skipped
---- log tail ---

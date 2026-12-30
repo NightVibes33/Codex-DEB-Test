@@ -1,4 +1,0 @@
-run=quick-gif2ani-status-ipad
-requested_at=2026-07-26T14:45:20-05:00
-mode=read-only-bounded
-reason=verify-gif2ani-3.6.1-installed-on-ipad

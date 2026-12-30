@@ -1,1 +1,0 @@
-alleycat,codex,ssh,developer,terminal,coding,agent

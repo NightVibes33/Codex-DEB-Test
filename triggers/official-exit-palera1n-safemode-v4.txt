@@ -1,4 +1,0 @@
-run=official-exit-palera1n-safemode-v4
-requested_at=2026-07-25T19:22:00-05:00
-state=gif2ani-3.1.1-disabled-no-gif
-reason=clang-symlink-discovery-fixed

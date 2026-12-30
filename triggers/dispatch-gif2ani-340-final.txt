@@ -1,3 +1,0 @@
-dispatch=2026-07-25T20:59:00-05:00
-workflow=build-install-gif2ani-340-downloadable.yml
-validation=python-byte-inspection
